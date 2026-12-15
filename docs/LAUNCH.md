@@ -100,11 +100,11 @@ early submission tends to be rejected without traction.
 | Item | Owner | State |
 |---|---|---|
 | npm package `@subizu/sluice` | done | Published 2026-12-15, verified from the registry |
-| GitHub repo public | maintainer | Pending — flip visibility in repo Settings |
-| Docker Hub image | maintainer | Needs a Docker Hub account; add `DOCKERHUB_USERNAME` + `DOCKERHUB_TOKEN` repo secrets, then run the "Docker publish" workflow |
+| GitHub repo public | done | Public since 2026-12-15, clean single-commit history, anonymous verification done |
+| Docker Hub image | done | `subizu/sluice:0.1.0` and `:latest`, built and in-container smoke-tested by CI, pushed by the tag `v0.1.0` workflow |
+| Git tag `v0.1.0` | done | Pushed 2026-12-15; marks the first release |
 | Launch post | maintainer | Draft above; suggested first posts: r/mcp, MCP-related Discord servers, Hacker News (Show HN) |
-| Glama / Smithery submissions | maintainer | Text ready above; needs the public repo |
-| Tag `v0.1.0` in git | maintainer | After the repo is public and Docker image is pushed |
+| Glama / Smithery submissions | maintainer | Text ready above; both need the public repo, which is live |
 
 ## What we are measuring after launch
 

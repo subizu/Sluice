@@ -91,6 +91,7 @@ npm install -g @subizu/sluice                        # or install for the `sluic
 
 The `.mcp.json` example above assumes the global install; with npx, use
 `"command": "npx"` and `"args": ["-y", "@subizu/sluice", "wrap", "--", ...]`.
+Docker users: `docker pull subizu/sluice` (see the Docker section below).
 
 Node 24 or later is required (the spill store uses Node's built-in SQLite with FTS5).
 
@@ -120,10 +121,12 @@ No native modules are involved (SQLite comes from Node itself), so the image is 
 Node:
 
 ```
-docker build -t sluice .
-docker run --rm -i sluice wrap -- <upstream-mcp-command> [args...]
-docker run --rm -i -v sluice-data:/data sluice wrap --db /data/spills.db -- <command>
+docker pull subizu/sluice
+docker run --rm -i subizu/sluice wrap -- <upstream-mcp-command> [args...]
+docker run --rm -i -v sluice-data:/data subizu/sluice wrap --db /data/spills.db -- <command>
 ```
+
+Building from source instead: `docker build -t sluice .` works the same way.
 
 The image contains the mock noisy server as well, so a fresh build can be verified without any
 external dependency:
