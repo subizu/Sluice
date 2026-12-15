@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows runs the process-level framing suites; Linux additionally runs the
+        # POSIX-only SIGINT/SIGTERM forwarding tests (skipped on Windows by design).
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Builds first (pretest), then runs the whole suite, including the e2e suites
+      # that spawn real client -> proxy -> server process chains.
+      - run: npm test
+
+  docker:
+    # Docker is not installed on the dev machine; the image is built and verified here.
+    name: docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t sluice-ci .
+      - name: Version prints
+        run: |
+          docker run --rm sluice-ci --version
+          docker run --rm sluice-ci --help
+      - name: End-to-end smoke inside the container
+        # The full chain in one container: initialize -> noisy tool call -> the response
+        # must come back as a short [sluice] spill notice, proving SQLite/FTS5 works in
+        # the image and stdout stays protocol-clean.
+        run: |
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"noisy_list"}}' \
+            | docker run --rm -i sluice-ci wrap -- node dist/test/mockNoisyServer.js \
+            | tee /tmp/sluice-smoke.out
+          grep -q 'mock-noisy-server' /tmp/sluice-smoke.out
+          grep -q '\[sluice\]' /tmp/sluice-smoke.out
+
+  dogfood:
+    # Manual only (Actions tab -> Run workflow): downloads the real everything-server
+    # from npm and runs the third-party dogfood suite.
+    name: dogfood (real npm server)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx vitest run test/dogfood.e2e.test.ts
+        env:
+          SLUICE_DOGFOOD: '1'

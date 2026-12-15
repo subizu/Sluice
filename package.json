@@ -1,0 +1,57 @@
+{
+  "name": "@subizu/sluice",
+  "version": "0.1.0",
+  "description": "Drop-in MCP proxy that shapes, redacts and pages oversized tool responses before they reach the model.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/subizu/Sluice.git"
+  },
+  "bugs": {
+    "url": "https://github.com/subizu/Sluice/issues"
+  },
+  "homepage": "https://github.com/subizu/Sluice#readme",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-proxy",
+    "context-window",
+    "redaction",
+    "pii",
+    "secrets",
+    "sqlite",
+    "proxy",
+    "cli"
+  ],
+  "bin": {
+    "sluice": "dist/src/adapters/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "prepublishOnly": "npm test"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "cross-spawn": "^7.0.5",
+    "hono": "^5.0.2",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
+    "@types/node": "^24.19.5",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

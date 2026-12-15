@@ -1,0 +1,49 @@
+name: Docker publish
+
+# Builds the image and pushes it to Docker Hub. Runs manually from the Actions tab
+# (Run workflow) or automatically when a version tag (v*) is pushed.
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   DOCKERHUB_USERNAME  your Docker Hub username
+#   DOCKERHUB_TOKEN     an access token created on Docker Hub (Account Settings -> Security)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the package version
+        id: version
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Build the image
+        run: docker build -t sluice-release .
+      - name: Smoke-test before pushing
+        # Never push an image that does not work: the whole chain must run in-container.
+        run: |
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"noisy_list"}}' \
+            | docker run --rm -i sluice-release wrap -- node dist/test/mockNoisyServer.js \
+            | tee /tmp/sluice-release.out
+          grep -q '\[sluice\]' /tmp/sluice-release.out
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Tag
+        run: |
+          docker tag sluice-release ${{ secrets.DOCKERHUB_USERNAME }}/sluice:${{ steps.version.outputs.version }}
+          docker tag sluice-release ${{ secrets.DOCKERHUB_USERNAME }}/sluice:latest
+      - name: Push
+        run: |
+          docker push ${{ secrets.DOCKERHUB_USERNAME }}/sluice:${{ steps.version.outputs.version }}
+          docker push ${{ secrets.DOCKERHUB_USERNAME }}/sluice:latest

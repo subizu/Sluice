@@ -1,0 +1,35 @@
+# sluice.yaml — Sluice proxy configuration.
+#
+# Place a file like this next to your MCP setup and point the proxy at it:
+#   sluice wrap --config sluice.yaml -- <command> [args...]
+# Every key is optional; omit what you do not need. CLI flags override this file.
+
+# Spill tool responses larger than this many bytes. Default: 8192.
+maxResponseBytes: 8192
+
+# Characters per page when the model reads a spill back. Default: 2000.
+pageChars: 2000
+
+# How long spills are kept, in hours. Default: 24.
+ttlHours: 24
+
+# Replace secrets and personal data with stable placeholders such as [EMAIL_1]
+# before anything reaches the model or the local store. Default: true.
+redaction:
+  enabled: true
+
+# Per-tool JSON field projection, applied before the byte budget is measured.
+# Paths are dot-separated; * matches any object key or array index.
+# keep takes precedence over drop. Tools without a rule are left alone.
+projection:
+  github_list_issues:
+    keep:
+      - total_count
+      - items.*.number
+      - items.*.title
+      - items.*.state
+      - items.*.updated_at
+  sentry_list_events:
+    drop:
+      - '*.*.debugId'
+      - '*.*.context'

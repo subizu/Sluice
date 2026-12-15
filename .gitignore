@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Local data created by the spill store
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.sluice/
+
+# Environment and secrets
+.env
+.env.*
+
+# Tooling
+coverage/
+*.tsbuildinfo
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local agent instructions and private planning notes (kept on disk, never published)
+AGENTS.md
