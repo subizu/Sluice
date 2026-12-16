@@ -1,0 +1,368 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { SpillStore } from '../core/spillStore.js';
+import {
+  buildExpectedRedactedPayload,
+  FIXTURE_CANARIES,
+  FIXTURE_ECHO_TEXT,
+  FIXTURE_EXPECTED_PLACEHOLDERS,
+  FIXTURE_NEEDLE,
+  FIXTURE_TOOL_ECHO,
+  FIXTURE_TOOL_NOISY,
+  rawCanaries,
+} from './fixturePayload.js';
+
+/**
+ * Direct-vs-proxied subprocess verification using only the packaged synthetic fixture
+ * and a temporary database. Proves: the wrapped catalog plus Sluice's two tools, an
+ * unchanged control echo, oversized-response shaping, complete default-size paging,
+ * large-page retrieval of the exact redacted payload, a page-mapped search hit, canary
+ * redaction in everything delivered or stored, and exact byte accounting against the
+ * proxy's own metrics.
+ *
+ * Never relays child stdout into the caller's stdout; the SDK clients consume it. Every
+ * failure is reported as a stable code, never a raw error or child log.
+ */
+
+const HANDSHAKE_TIMEOUT_MS = 30_000;
+const CALL_TIMEOUT_MS = 20_000;
+
+export interface VerificationNumbers {
+  readonly directBytes: number;
+  readonly initialProxiedBytes: number;
+  readonly savedBytes: number;
+  readonly retrievedBytes: number;
+  readonly catalogOverheadBytes: number;
+  readonly pagesFetched: number;
+}
+
+export interface VerificationFlags {
+  readonly catalogDiffOnlySluiceTools: boolean;
+  readonly echoUnchanged: boolean;
+  readonly pagingComplete: boolean;
+  readonly searchMatched: boolean;
+  readonly redactionOk: boolean;
+  readonly metricsReconciled: boolean;
+}
+
+export interface VerifyOutcome {
+  readonly ok: boolean;
+  readonly numbers?: VerificationNumbers;
+  readonly flags?: VerificationFlags;
+  readonly failureCode?: string;
+}
+
+interface ToolResult {
+  readonly content: readonly { readonly type: string; readonly text?: string }[];
+  readonly structuredContent?: unknown;
+}
+
+const SLUICE_TOOLS = ['sluice_fetch_page', 'sluice_search_spill'] as const;
+
+export async function runVerification(cliPath: string, fixturePath: string): Promise<VerifyOutcome> {
+  const workDir = mkdtempSync(join(tmpdir(), 'sluice-doctor-'));
+  const dbPath = join(workDir, 'verify.db');
+  let direct: Client | undefined;
+  let proxied: Client | undefined;
+
+  try {
+    // 1-2. Two real subprocess chains: direct, and through the built CLI. Child stderr is
+    // piped and discarded so fixture diagnostics never reach the doctor's own streams.
+    direct = new Client({ name: 'sluice-doctor', version: '0' });
+    const directTransport = new StdioClientTransport({
+      command: process.execPath,
+      args: [fixturePath],
+      stderr: 'pipe',
+    });
+    consumeStderr(directTransport);
+    await withTimeout(direct.connect(directTransport), HANDSHAKE_TIMEOUT_MS, 'connect-direct');
+
+    proxied = new Client({ name: 'sluice-doctor', version: '0' });
+    const proxiedTransport = new StdioClientTransport({
+      command: process.execPath,
+      args: [cliPath, 'wrap', '--db', dbPath, '--', process.execPath, fixturePath],
+      stderr: 'pipe',
+    });
+    consumeStderr(proxiedTransport);
+    await withTimeout(proxied.connect(proxiedTransport), HANDSHAKE_TIMEOUT_MS, 'connect-proxied');
+
+    // 3. Catalogs differ only by Sluice's two tools; overhead measured separately.
+    const [directTools, proxiedTools] = await Promise.all([
+      withTimeout(direct.listTools(), CALL_TIMEOUT_MS, 'catalog-direct'),
+      withTimeout(proxied.listTools(), CALL_TIMEOUT_MS, 'catalog-proxied'),
+    ]);
+    const directNames = new Set(directTools.tools.map((tool) => tool.name));
+    const proxiedNames = proxiedTools.tools.map((tool) => tool.name);
+    const extra = proxiedNames.filter((name) => !directNames.has(name)).sort();
+    const missing = [...directNames].filter((name) => !proxiedNames.includes(name));
+    const catalogDiffOnlySluiceTools =
+      extra.length === SLUICE_TOOLS.length &&
+      missing.length === 0 &&
+      extra.every((name, index) => name === [...SLUICE_TOOLS].sort()[index]);
+    const catalogOverheadBytes = Buffer.byteLength(
+      JSON.stringify(
+        proxiedTools.tools.filter((tool) => !directNames.has(tool.name)).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+      ),
+      'utf8',
+    );
+
+    // 4. The control echo is exactly unchanged through the proxy.
+    const echoDirect = await callTool(direct, FIXTURE_TOOL_ECHO, { text: FIXTURE_ECHO_TEXT });
+    const echoProxied = await callTool(proxied, FIXTURE_TOOL_ECHO, { text: FIXTURE_ECHO_TEXT });
+    const echoUnchanged = firstText(echoDirect) === FIXTURE_ECHO_TEXT && firstText(echoProxied) === FIXTURE_ECHO_TEXT;
+    const echoBytes = serializedBytes(echoDirect);
+
+    // 5. The noisy payload: exact direct bytes vs the initial proxied delivery.
+    const noisyDirect = await callTool(direct, FIXTURE_TOOL_NOISY, {});
+    const directBytes = serializedBytes(noisyDirect);
+    if (directBytes < 50_000) {
+      return { ok: false, failureCode: 'fixture-too-small' };
+    }
+    const noisyProxied = await callTool(proxied, FIXTURE_TOOL_NOISY, {});
+    const initialProxiedBytes = serializedBytes(noisyProxied);
+    const notice = firstText(noisyProxied);
+    const spillId = spillIdFrom(noisyProxied);
+    const pageCount = pageCountFrom(noisyProxied);
+    if (spillId === undefined || pageCount === undefined) {
+      return { ok: false, failureCode: 'missing-spill-metadata' };
+    }
+    if (initialProxiedBytes >= directBytes / 10) {
+      return { ok: false, failureCode: 'not-shaped' };
+    }
+
+    // 6. Complete default-size paging reconstructs the expected redacted body.
+    const expected = buildExpectedRedactedPayload();
+    let reconstructed = '';
+    let pagesFetched = 0;
+    let retrievedBytes = 0;
+    for (let page = 1; page <= pageCount; page += 1) {
+      const pageResult = await callTool(proxied, 'sluice_fetch_page', { spill_id: spillId, page });
+      retrievedBytes += serializedBytes(pageResult);
+      pagesFetched += 1;
+      reconstructed += stripPageMarker(firstText(pageResult), page, pageCount, spillId);
+    }
+
+    // 7. One large page returns the whole expected payload with no marker.
+    const wholeResult = await callTool(proxied, 'sluice_fetch_page', {
+      spill_id: spillId,
+      page: 1,
+      page_size: 100_000,
+    });
+    retrievedBytes += serializedBytes(wholeResult);
+    const whole = firstText(wholeResult);
+
+    // 8. The unique needle is found with a page-mapped match.
+    const searchResult = await callTool(proxied, 'sluice_search_spill', {
+      spill_id: spillId,
+      query: FIXTURE_NEEDLE,
+    });
+    retrievedBytes += serializedBytes(searchResult);
+    const searchText = firstText(searchResult);
+    let searchMatched = false;
+    try {
+      const parsed = JSON.parse(searchText) as { matches?: { page?: number }[] };
+      searchMatched =
+        Array.isArray(parsed.matches) &&
+        parsed.matches.length > 0 &&
+        parsed.matches.every((match) => typeof match.page === 'number' && match.page >= 1);
+    } catch {
+      searchMatched = false;
+    }
+
+    // 9. Raw canaries never appear in anything delivered (the store is proven by retrieval).
+    const redactionOk =
+      !containsAny(notice, rawCanaries()) &&
+      !containsAny(reconstructed, rawCanaries()) &&
+      !containsAny(whole, rawCanaries()) &&
+      !containsAny(searchText, rawCanaries()) &&
+      whole.includes(FIXTURE_EXPECTED_PLACEHOLDERS.email) &&
+      whole.includes(FIXTURE_EXPECTED_PLACEHOLDERS.apiKey) &&
+      whole.includes(FIXTURE_EXPECTED_PLACEHOLDERS.jwt) &&
+      !whole.includes(FIXTURE_CANARIES.email) &&
+      !whole.includes(FIXTURE_CANARIES.apiKey) &&
+      !whole.includes(FIXTURE_CANARIES.jwt);
+
+    const pagingComplete = reconstructed === expected && whole === expected;
+
+    // 10. Close both clients and let processes exit before touching SQLite files.
+    await direct.close();
+    await proxied.close();
+    direct = undefined;
+    proxied = undefined;
+
+    // Fresh database metrics must reconcile exactly, including the echo response.
+    const store = new SpillStore({ dbPath });
+    let metricsReconciled = false;
+    let savedBytes = 0;
+    try {
+      const metrics = store.metrics();
+      const expectedSeen = echoBytes + directBytes;
+      const expectedDelivered = echoBytes + initialProxiedBytes;
+      savedBytes = expectedSeen - expectedDelivered;
+      metricsReconciled =
+        metrics.responses_seen === 2 &&
+        metrics.responses_spilled === 1 &&
+        metrics.bytes_seen === expectedSeen &&
+        metrics.bytes_delivered === expectedDelivered;
+    } finally {
+      store.close();
+    }
+
+    const flags: VerificationFlags = {
+      catalogDiffOnlySluiceTools,
+      echoUnchanged,
+      pagingComplete,
+      searchMatched,
+      redactionOk,
+      metricsReconciled,
+    };
+    const numbers: VerificationNumbers = {
+      directBytes,
+      initialProxiedBytes,
+      savedBytes,
+      retrievedBytes,
+      catalogOverheadBytes,
+      pagesFetched,
+    };
+    const failedCode = firstFailedFlag(flags);
+    return failedCode === undefined ? { ok: true, numbers, flags } : { ok: false, numbers, flags, failureCode: failedCode };
+  } catch (error) {
+    return { ok: false, failureCode: failureCodeFrom(error) };
+  } finally {
+    if (direct !== undefined) {
+      await direct.close().catch(() => undefined);
+    }
+    if (proxied !== undefined) {
+      await proxied.close().catch(() => undefined);
+    }
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+/** Resolves the built CLI and fixture paths, working from both dist and vitest contexts. */
+export function resolveRuntimePaths(): { cliPath: string; fixturePath: string } {
+  const moduleDir = fileURLToPath(new URL('.', import.meta.url));
+  const cliCandidates = [
+    join(moduleDir, '..', 'adapters', 'cli.js'),
+    join(moduleDir, '..', '..', 'dist', 'src', 'adapters', 'cli.js'),
+  ];
+  const fixtureCandidates = [
+    join(moduleDir, 'fixtureServer.js'),
+    join(moduleDir, '..', '..', 'dist', 'src', 'doctor', 'fixtureServer.js'),
+  ];
+  const cliPath = cliCandidates.find((candidate) => existsSync(candidate));
+  const fixturePath = fixtureCandidates.find((candidate) => existsSync(candidate));
+  if (cliPath === undefined || fixturePath === undefined) {
+    throw new Error('Built artifacts not found; run the build first.');
+  }
+  return { cliPath, fixturePath };
+}
+
+// ------------------------------------------------------------------ internals
+
+async function callTool(client: Client, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  return withTimeout(
+    client.callTool({ name, ...(Object.keys(args).length > 0 ? { arguments: args } : {}) }),
+    CALL_TIMEOUT_MS,
+    `call-${name}`,
+  ) as Promise<ToolResult>;
+}
+
+/**
+ * Child stderr is piped and discarded through a bounded buffer so diagnostics never
+ * reach the doctor's own stderr or stdout.
+ */
+function consumeStderr(transport: StdioClientTransport): void {
+  const stream = transport.stderr;
+  if (stream === undefined || stream === null) {
+    return;
+  }
+  const readable = stream as unknown as NodeJS.ReadableStream;
+  let buffered = 0;
+  readable.on('data', (chunk: Buffer) => {
+    buffered += chunk.length;
+    if (buffered > 64 * 1024) {
+      readable.removeAllListeners('data');
+      readable.resume();
+    }
+  });
+  readable.resume();
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timeout:${code}`)), ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+function firstText(result: ToolResult): string {
+  const text = result.content.find((item) => item.type === 'text')?.text;
+  return typeof text === 'string' ? text : '';
+}
+
+function serializedBytes(result: ToolResult): number {
+  return Buffer.byteLength(JSON.stringify(result), 'utf8');
+}
+
+function spillIdFrom(result: ToolResult): string | undefined {
+  const sluice = (result.structuredContent as { sluice?: { spill_id?: unknown } } | undefined)?.sluice;
+  if (typeof sluice?.spill_id === 'string') {
+    return sluice.spill_id;
+  }
+  // Notice parsing is fallback diagnostics only; the structured field is authoritative.
+  const match = /spill (s\d+)/.exec(firstText(result));
+  return match?.[1];
+}
+
+function pageCountFrom(result: ToolResult): number | undefined {
+  const sluice = (result.structuredContent as { sluice?: { page_count?: unknown } } | undefined)?.sluice;
+  return typeof sluice?.page_count === 'number' ? sluice.page_count : undefined;
+}
+
+function stripPageMarker(text: string, page: number, pageCount: number, spillId: string): string {
+  if (pageCount <= 1) {
+    return text;
+  }
+  const marker = `\n\n[sluice page ${page}/${pageCount} of spill ${spillId}]`;
+  return text.endsWith(marker) ? text.slice(0, text.length - marker.length) : text;
+}
+
+function containsAny(text: string, needles: readonly string[]): boolean {
+  return needles.some((needle) => text.includes(needle));
+}
+
+function firstFailedFlag(flags: VerificationFlags): string | undefined {
+  if (!flags.catalogDiffOnlySluiceTools) return 'catalog-mismatch';
+  if (!flags.echoUnchanged) return 'echo-changed';
+  if (!flags.pagingComplete) return 'retrieval-mismatch';
+  if (!flags.searchMatched) return 'search-miss';
+  if (!flags.redactionOk) return 'redaction-failed';
+  if (!flags.metricsReconciled) return 'metrics-mismatch';
+  return undefined;
+}
+
+function failureCodeFrom(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.startsWith('timeout:')) {
+    return message.slice('timeout:'.length);
+  }
+  if (message.includes('ECONN') || message.includes('Connection closed')) {
+    return 'connect';
+  }
+  return 'verify-error';
+}

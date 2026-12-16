@@ -181,6 +181,39 @@ Both changes come from real usage: the launch-week dogfood and the dev.to discus
   unmasked, file contents masked).
 - 158 tests passing.
 
+### Activation and efficacy validation (2026-12-16)
+
+**Implemented behavior** (test-covered, deterministic):
+
+- `sluice init`: dry-run/apply/rollback for one explicitly selected client configuration
+  file. Supported: generic `.mcp.json` (`mcpServers`) and OpenCode V2 (`mcp.servers`,
+  type `local`, command array) in `opencode.json(c)`. Targeted JSONC edits preserve
+  comments, unrelated settings, and secrets in place. Every apply is backed up before the
+  write; rollback refuses to overwrite later user edits; a crashed apply is recoverable
+  from the manifest. VS Code's `servers` shape and the older OpenCode shape are reported
+  as unsupported instead of guessed.
+- `sluice doctor`: non-invasive static checks (versions, in-memory FTS5 capability,
+  aggregate configuration inspection limited to the project directory) and `--verify`,
+  a direct-vs-proxied subprocess verification against the packaged synthetic fixture and
+  a temporary database. Proven: wrapped catalog plus exactly the two Sluice tools,
+  unchanged control echo, oversized-response shaping, complete default-size paging,
+  whole-payload retrieval, a page-mapped search hit, synthetic canary redaction in
+  delivery and storage, and exact byte accounting reconciled against the proxy's own
+  metrics. The optional `sluice.doctor/v1` report is allowlisted and shareable
+  voluntarily; nothing is uploaded.
+- 213 automated tests (210 pass; the usual 3 gated/POSIX skips). The packed tarball is
+  smoke-tested by installing it into an isolated directory and running the same
+  verification from the installed tree.
+
+**Explicitly unproven product hypothesis** (see `docs/EFFICACY.md` for the protocol):
+
+> Sluice preserves or improves task outcomes while reducing context consumption enough to
+> justify its setup overhead relative to native client output handling.
+
+Byte counters measure the context window, not task quality. No documentation or report
+should present byte reduction as evidence of task improvement, and the hypothesis stands
+or falls on the manual model-in-the-loop runs recorded in `docs/EXPERIMENTS.md`.
+
 ## Week-1 MVP scope
 
 Included:

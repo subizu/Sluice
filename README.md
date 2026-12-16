@@ -13,25 +13,47 @@ for how it works in plain language.
 
 ## Status
 
-Days 1 to 6 of the week-1 plan are done, and the package is published to npm as
-`@subizu/sluice`. The proxy relays MCP traffic; every tool response is
+Released on npm as `@subizu/sluice`. The proxy relays MCP traffic; every tool response is
 projected (per-tool `drop`/`keep` rules), redacted (secrets and personal data become stable
 placeholders), and budgeted: results over the byte limit are stored locally and replaced by a
 short notice, with `sluice_fetch_page` and `sluice_search_spill` for the model to read back only
-what it needs. `sluice stats` and `sluice inspect` show what was stored and kept out of context,
-and `--http-port` exposes the same data as a local REST API. Framing, shutdown and
-hard-kill behaviour are covered by process-level tests on both Windows and Linux in CI, and the
-proxy has been dogfooded against a real MCP server in a real editor (see "Measured, not
-promised" below).
+what it needs. `sluice init` wraps a server entry inside a supported client configuration file
+(dry run by default, backup-protected, reversible); `sluice doctor` checks the local setup and
+`--verify` proves shaping, retrieval, search and redaction using only packaged synthetic data.
+Framing, shutdown and hard-kill behaviour are covered by process-level tests on both Windows
+and Linux in CI.
+
+Byte reduction is a measurement of what entered the context window, not evidence that task
+outcomes improve. Whether Sluice helps real tasks is being evaluated separately — see
+[docs/EFFICACY.md](https://github.com/subizu/Sluice/blob/main/docs/EFFICACY.md).
 
 ## Requirements
 
 - Node.js 24 or later (the local store uses the built-in `node:sqlite`, which includes FTS5)
 
+## The five-minute path
+
+```
+sluice doctor                                          # 1. is the engine healthy here?
+sluice init --client generic --config ./.mcp.json --server everything   # 2. preview (dry run, nothing changes)
+sluice init --client generic --config ./.mcp.json --server everything --apply   # 3. wrap it, with a backup
+sluice doctor --verify --json                          # 4. prove it works with synthetic data only
+sluice init --rollback <backup-id-from-step-3>          # 5. undo everything, any time
+```
+
+`init` never mutates without `--apply` and an explicit `--config` path; the dry run shows
+exactly what would change and prints no configuration contents. Supported clients: generic
+`.mcp.json` (`mcpServers`) and OpenCode V2 (`mcp.servers`, type `local`, command array) in
+`opencode.json` or `opencode.jsonc`. VS Code's `servers` shape and the older OpenCode shape
+are not supported in this phase — the command says so instead of guessing.
+
 ## Use
 
 ```
 sluice wrap [--env KEY=VALUE]... [--config PATH] [--db PATH] [--max-bytes N] [--http-port N] -- <command> [args...]
+sluice init [--config PATH] [--client generic|opencode] [--server NAME]... [--launcher npx|global] [--apply]
+sluice init --rollback BACKUP_ID
+sluice doctor [--verify] [--json] [--report PATH]
 sluice stats [--db PATH] [--json]
 sluice inspect <spill-id> [--db PATH] [--page N] [--size N]
 ```
@@ -98,7 +120,10 @@ Node 24 or later is required (the spill store uses Node's built-in SQLite with F
 ## Measured, not promised
 
 All numbers below are from real runs, measured with the proxy's own counters (2026-12-12 to
-2026-12-14).
+2026-12-14). They measure what entered the context window. They are **not** evidence that
+task outcomes improve — that question is evaluated separately in
+[docs/EFFICACY.md](https://github.com/subizu/Sluice/blob/main/docs/EFFICACY.md), with
+model-in-the-loop tasks that have known answers.
 
 | Scenario | Tool response | Delivered to the model | Kept out of context |
 |---|---:|---:|---:|
@@ -148,7 +173,8 @@ server, launched the way an end user would (measured 2026-12-12, Windows):
   out of context and stayed readable through `sluice_fetch_page` / `sluice_search_spill`.
 - The upstream's own tools listed unchanged, plus the two Sluice tools.
 
-To try it in your own MCP client (VS Code, Cline, OpenCode), add this to `.mcp.json`:
+To try it in your own MCP client, either use `sluice init` (the five-minute path above, for
+generic `.mcp.json` and OpenCode V2 configurations) or add the entry by hand:
 
 ```json
 {
@@ -169,7 +195,9 @@ To try it in your own MCP client (VS Code, Cline, OpenCode), add this to `.mcp.j
 ```
 
 On Windows use `npx.cmd` (plain `npx` no longer resolves on modern Node); on macOS and Linux
-use `npx`.
+use `npx`. (Manual wrapping works with any MCP client that can launch a stdio command; the
+automated `init` covers generic `.mcp.json` and OpenCode V2 files only, and says so for
+anything else.)
 
 A step-by-step walkthrough for trying this in your own editor — including what to click, what
 to ask the assistant, and what to report back — is in
@@ -189,12 +217,17 @@ Layout:
 
 ```
 src/adapters/mcpProxy.ts   Relays newline-delimited JSON-RPC between two pairs of streams
-src/adapters/cli.ts        `sluice wrap`, `sluice stats`, `sluice inspect`
+src/adapters/cli.ts        Command dispatch: wrap, stats, inspect, init, doctor
+src/adapters/initCommand.ts `sluice init`: dry run, backup-protected apply, rollback
+src/adapters/doctorCommand.ts `sluice doctor`: diagnostics and synthetic verification
 src/adapters/httpApi.ts    Read-only local REST API (Hono), served with --http-port
+src/clients/clientConfigs.ts  Pure planning for supported client configuration files
+src/core/configTransactions.ts  Backup/apply/rollback for configuration edits
 src/core/pipeline.ts       Intercepts tools/list and tools/call; answers the virtual tools
 src/core/spillStore.ts     SQLite WAL + FTS5 store for oversized tool responses
 src/core/redactor.ts       Deterministic secret/PII masking with session placeholders
 src/core/projector.ts      Per-tool JSON field drop/keep rules
 src/core/config.ts         Loads and validates sluice.yaml
+src/doctor/                Packaged synthetic fixture, verification, sanitized report
 test/mockNoisyServer.ts    Mock MCP server with verbose tools, including a 50 KB response
 ```

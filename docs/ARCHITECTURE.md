@@ -77,6 +77,45 @@ Against the official `@modelcontextprotocol/server-everything` server (2026-12-1
 | The trimmer (`projector`) | Removes or keeps JSON fields per tool, according to `sluice.yaml`. |
 | `sluice stats` / `sluice inspect` | The observation window: what was stored, what was masked, how much context was saved. |
 | `--http-port` | The same numbers, readable as a small local web page (127.0.0.1 only). |
+| `sluice init` | The activation path: previews, applies and rolls back a server entry inside a supported client configuration file. Dry run by default; every apply is backed up and reversible. |
+| `sluice doctor` | The proof machine: checks the local engine, and `--verify` runs the full chain against packaged synthetic data only, then writes a sanitized report you may share voluntarily. |
+
+## The activation path and its safety boundary
+
+`sluice init` edits **one explicitly selected client configuration file** — never a
+scan of your machine:
+
+- **Supported:** generic `.mcp.json` files (`mcpServers.<name>.command` + string-array
+  `args`), and OpenCode V2 files (`mcp.servers.<name>.type = "local"` with a command
+  array) in `opencode.json` / `opencode.jsonc`. Comments, unrelated settings and
+  environment entries survive byte-for-byte, because edits are targeted JSONC operations,
+  not a re-serialization of the file.
+- **Explicitly unsupported, and said so:** VS Code's different `servers` shape, the older
+  OpenCode `mcp.<name>` shape, remote entries, and anything malformed. Ambiguity is an
+  error with guidance, never a guess.
+- **Never without permission:** the default is a dry run that changes nothing. `--apply`
+  requires an explicit `--config` path, creates a backup **before** touching the file,
+  and prints the rollback command. Rollback refuses to overwrite edits you made after the
+  apply; a crashed apply is recoverable from the backup manifest.
+- **Secrets stay in the file, never on screen:** environment entries are preserved in
+  place (the proxy passes them through), never copied into CLI arguments, and never
+  printed in any summary, backup notice, or report. Backups live under
+  `<home>/.sluice/backups` with restrictive permissions where the platform honors them.
+
+## What the doctor proves, and what it does not
+
+`sluice doctor --verify` uses only the packaged synthetic fixture (no real servers, no
+real data, no network) and a temporary database. It proves, with exact byte accounting:
+the wrapped catalog plus Sluice's two tools, an unchanged control response, oversized
+response shaping, complete default-size paging, whole-payload retrieval, a page-mapped
+search hit, and synthetic canary redaction in everything delivered or stored. The
+optional report is allowlisted (`sluice.doctor/v1`) so it can be shared without leaking
+paths, names, or contents; it is never uploaded anywhere.
+
+What it does **not** prove: that task outcomes improve. Bytes kept out of context are a
+measurement, not a claim about usefulness. That question is tested by the manual efficacy
+protocol in [EFFICACY.md](EFFICACY.md) with model-in-the-loop tasks that have known
+answers.
 
 ## Rules we hold ourselves to
 
