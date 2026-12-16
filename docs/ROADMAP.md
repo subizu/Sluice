@@ -249,6 +249,14 @@ The longer phases planned for Sluice:
   are fetched from free public APIs by a scheduled GitHub Action that regenerates the site, so
   tracking requires no manual work. Until then, this roadmap is the hub. Do not build it
   before launch; it would compete with shipping.
+- **Schema bill (the other half of the budget).** Measured 2026-12-16: a mid-size server's
+  `tools/list` catalog runs ~22-27 KB per turn (Playwright MCP: 21,882 bytes; the official
+  everything-server plus Sluice's two tools: 27,118). Sluice shapes tool *responses* but not
+  the catalog itself, and the two injected tools add 1,363 bytes to every turn — the
+  gatekeeper taxes the meter it defends. Possible futures: slimmer injected-tool schemas, an
+  injection opt-out for catalog-sensitive clients, or explicit framing alongside schema-side
+  compilers as complementary halves of one context budget (see the dev.to launch article's
+  comment thread for the measured discussion).
 - **Package name.** Decided on 2026-12-12: `@subizu/sluice` (the installed command stays
   `sluice`). The unscoped `sluice` and the `@sluice` organization were already taken on npm;
   the personal scope keeps the exact name and cannot be taken away. Published 2026-12-15.
