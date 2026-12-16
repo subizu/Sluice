@@ -103,7 +103,7 @@ early submission tends to be rejected without traction.
 | GitHub repo public | done | Public since 2026-12-15, clean single-commit history, anonymous verification done |
 | Docker Hub image | done | `subizu/sluice:0.1.0` and `:latest`, built and in-container smoke-tested by CI, pushed by the tag `v0.1.0` workflow |
 | Git tag `v0.1.0` | done | Pushed 2026-12-15; marks the first release |
-| Launch post (Reddit r/mcp) | maintainer | Resting: the post was auto-filtered (new account); retry after a few days of normal account activity |
+| Launch post (Reddit r/mcp) | blocked | The account was banned by Reddit's anti-spam (new account + external links + retries — a pattern the bot filter cannot distinguish from spam). Appeal filed through the official channel; channel parked for a month. Lesson recorded: never retry into a filter, and never use a second account to promote the same link (ban evasion risks flagging the project URL sitewide) |
 | Launch post (Show HN) | done | [Submitted 2026-12-15](https://news.ycombinator.com/item?id=50910967) |
 | Launch article (dev.to) | done | [Published 2026-12-15](https://dev.to/subizu/i-measured-what-verbose-mcp-tool-responses-do-to-my-context-window-then-built-the-gatekeeper-3oia) |
 | Glama directory | done | Submitted 2026-12-15; manually reviewed, so listing lands in their own time |
