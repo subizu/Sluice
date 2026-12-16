@@ -20,7 +20,7 @@ describe('parseSluiceConfig', () => {
 
   it('accepts an empty document and falls back to defaults', () => {
     const config = parseSluiceConfig('');
-    expect(config).toEqual({ redactionEnabled: DEFAULT_REDACTION_ENABLED, projection: {} });
+    expect(config).toEqual({ redactionEnabled: DEFAULT_REDACTION_ENABLED, redactionTools: {}, projection: {} });
     expect(parseSluiceConfig('# just a comment\n').redactionEnabled).toBe(true);
   });
 
@@ -48,6 +48,20 @@ describe('parseSluiceConfig', () => {
     expect(config.redactionEnabled).toBe(false);
     expect(config.projection.a_tool?.drop).toEqual(['items.*.body']);
     expect(config.projection.b_tool?.keep).toEqual(['id']);
+  });
+
+  it('parses per-tool redaction overrides', () => {
+    const config = parseSluiceConfig(
+      ['redaction:', '  enabled: true', '  tools:', '    list_directory: false', '    read_file: true'].join('\n'),
+    );
+
+    expect(config.redactionEnabled).toBe(true);
+    expect(config.redactionTools).toEqual({ list_directory: false, read_file: true });
+    expect(parseSluiceConfig('').redactionTools).toEqual({});
+  });
+
+  it('rejects invalid redaction tool values with the offending path', () => {
+    expect(() => parseSluiceConfig('redaction:\n  tools:\n    x: maybe')).toThrowError(/redaction\.tools/);
   });
 
   it('rejects invalid YAML', () => {

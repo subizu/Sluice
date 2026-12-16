@@ -275,6 +275,57 @@ describe('Pipeline redaction and projection stages', () => {
     expect(store.fetchPage('s1', 1)).toBeNull();
   });
 
+  it('applies redaction per tool when a filter is configured', async () => {
+    // The filesystem dogfood finding (2026-12-14): masking random-looking filename
+    // fragments can hide names the model needs. The filter lets a config exempt
+    // specific tools while keeping the rest masked.
+    const { store, reply } = makePipeline({ maxResponseBytes: 100, redactor: false });
+    stores.push(store);
+    const pipeline = new Pipeline({
+      store,
+      maxResponseBytes: 100,
+      redactor: new Redactor(),
+      redactionFilter: (toolName) => toolName !== 'list_directory',
+    });
+
+    // The exempt tool: raw text passes through and the notice is honest about it.
+    await pipeline.handle(callRequest(1, 'list_directory'), 'toUpstream', reply);
+    const exempt = (await pipeline.handle(
+      response(1, { content: [{ type: 'text', text: `dir listing: alice@acme.test ${'x'.repeat(120)}` }] }),
+      'toClient',
+      reply,
+    )) as JSONRPCResultResponse;
+    const exemptNotice = (exempt.result as { content: { text: string }[] }).content[0]!.text;
+    expect(exemptNotice).not.toContain('secrets masked');
+    const exemptSpillId = (exempt.result as { structuredContent: { sluice: { spill_id: string } } })
+      .structuredContent.sluice.spill_id;
+    expect(store.fetchPage(exemptSpillId, 1, 1_000_000)!.text).toContain('alice@acme.test');
+
+    // Any other tool: still masked, notice still honest.
+    await pipeline.handle(callRequest(2, 'read_file'), 'toUpstream', reply);
+    const masked = (await pipeline.handle(
+      response(2, { content: [{ type: 'text', text: `file content: alice@acme.test ${'x'.repeat(120)}` }] }),
+      'toClient',
+      reply,
+    )) as JSONRPCResultResponse;
+    const maskedNotice = (masked.result as { content: { text: string }[] }).content[0]!.text;
+    expect(maskedNotice).toContain('secrets masked');
+    const maskedSpillId = (masked.result as { structuredContent: { sluice: { spill_id: string } } })
+      .structuredContent.sluice.spill_id;
+    expect(store.fetchPage(maskedSpillId, 1, 1_000_000)!.text).toContain('[EMAIL_1]');
+  });
+
+  it('keeps the injected tools lean: their schema tax stays under budget', async () => {
+    // The injected tools are paid for on every turn (the "Schema bill" open point:
+    // 1,363 bytes measured in v0.1.0). This guard fails if they grow fat again.
+    const { pipeline, reply } = trackedPipeline();
+    await pipeline.handle(request(1, 'tools/list'), 'toUpstream', reply);
+    const replaced = (await pipeline.handle(response(1, { tools: [] }), 'toClient', reply)) as JSONRPCResultResponse;
+    const tools = (replaced.result as { tools: unknown[] }).tools;
+    const injectedBytes = Buffer.byteLength(JSON.stringify(tools), 'utf8');
+    expect(injectedBytes).toBeLessThan(900);
+  });
+
   it('spills the projected text when projection is not enough', async () => {
     const payload = JSON.stringify({
       items: Array.from({ length: 40 }, (_, i) => ({ id: i, body: 'x'.repeat(100) })),

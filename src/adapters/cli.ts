@@ -155,7 +155,7 @@ export function parseWrapArgs(argv: readonly string[]): WrapConfig {
  */
 export function loadConfig(configPath: string | undefined): SluiceConfig {
   if (configPath === undefined) {
-    return { redactionEnabled: true, projection: {} };
+    return { redactionEnabled: true, redactionTools: {}, projection: {} };
   }
   let source: string;
   try {
@@ -234,11 +234,17 @@ async function runWrap(upstream: WrapConfig, config: SluiceConfig): Promise<numb
       ...(config.pageChars !== undefined ? { pageChars: config.pageChars } : {}),
       ...(config.ttlHours !== undefined ? { ttlMs: config.ttlHours * 3_600_000 } : {}),
     });
+    // The redactor exists when the global setting is on, or when any per-tool override
+    // turns masking on for a specific tool while the global default is off.
+    const needsRedactor =
+      config.redactionEnabled || Object.values(config.redactionTools).some(Boolean);
+    const redactionFor = (toolName: string): boolean =>
+      config.redactionTools[toolName] ?? config.redactionEnabled;
     const pipeline = new Pipeline({
       store,
       // A CLI flag beats the config file; both beat the built-in default.
       maxResponseBytes: upstream.maxResponseBytes ?? config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
-      ...(config.redactionEnabled ? { redactor: new Redactor() } : {}),
+      ...(needsRedactor ? { redactor: new Redactor(), redactionFilter: redactionFor } : {}),
       ...(Object.keys(config.projection).length > 0 ? { projector: new Projector(config.projection) } : {}),
     });
     hook = pipeline.handle;

@@ -165,6 +165,22 @@ start, built-in tool preference, model-typed bulk, corrupted npx cache); all are
   estimates (~4 chars/token) because the proxy deliberately calls no tokenizer service.
 - `sluice.example.yaml` already existed from Day 3; it stays as the config reference.
 
+### v0.2.0 (2026-12-16) — the responsive release
+
+Both changes come from real usage: the launch-week dogfood and the dev.to discussion.
+
+- **Per-tool redaction toggle.** `sluice.yaml` now supports
+  `redaction: { tools: { list_directory: false } }` — born from the dogfood finding that
+  masking random-looking filename fragments can hide names the model needs for follow-up
+  calls. A tool exempted by config stores and delivers raw text, and its spill notice says
+  so honestly (no "secrets masked" claim). Everything else keeps the default.
+- **Injection tax cut by 46%.** The two injected tools cost 1,363 bytes of `tools/list` on
+  every turn in v0.1.0; their descriptions and schemas were slimmed to 735 bytes, and a
+  regression test keeps them under budget forever.
+- First preset added to `sluice.example.yaml`: the official filesystem server (listings
+  unmasked, file contents masked).
+- 158 tests passing.
+
 ## Week-1 MVP scope
 
 Included:

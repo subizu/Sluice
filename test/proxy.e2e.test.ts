@@ -237,6 +237,34 @@ describe('sluice wrap with a real MCP client', () => {
     expect(whole).toBe(directText);
   });
 
+  it('can exempt a single tool from masking while others stay masked', async () => {
+    const configPath = join(dbDir, 'per-tool-redaction.yaml');
+    writeFileSync(
+      configPath,
+      ['redaction:', '  enabled: true', '  tools:', '    noisy_list: false'].join('\n'),
+      'utf8',
+    );
+    const { proxied } = await openBoth(['--config', configPath]);
+
+    // The exempt tool stores raw values and says so honestly.
+    const notice = firstText(await proxied.client.callTool({ name: 'noisy_list' }));
+    expect(notice).not.toContain('secrets masked');
+    const spillId = spillIdFrom(notice);
+    const whole = firstText(
+      await proxied.client.callTool({
+        name: SLUICE_FETCH_PAGE,
+        arguments: { spill_id: spillId, page: 1, page_size: 100_000 },
+      }),
+    );
+    expect(whole).toContain('alice@acme.test');
+
+    // The echo tool was not exempted: an email in it still gets masked.
+    const echo = firstText(
+      await proxied.client.callTool({ name: 'echo', arguments: { text: 'contact alice@acme.test now' } }),
+    );
+    expect(echo).toBe('contact [EMAIL_1] now');
+  });
+
   it('applies projection rules from the config file and passes the shaped result through', async () => {
     const configPath = join(dbDir, 'projection.yaml');
     writeFileSync(

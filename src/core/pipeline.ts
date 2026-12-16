@@ -46,6 +46,12 @@ export interface PipelineOptions {
   readonly previewChars?: number;
   /** Masks secrets and personal data in tool responses. Absent means no redaction. */
   readonly redactor?: Redactor;
+  /**
+   * Per-tool redaction override: returns whether masking applies to a tool. The global
+   * default applies when absent. Example use: exempt `list_directory`, where the model
+   * needs exact filenames, while keeping file contents masked.
+   */
+  readonly redactionFilter?: (toolName: string) => boolean;
   /** Applies per-tool JSON field rules. Absent means no projection. */
   readonly projector?: Projector;
 }
@@ -74,41 +80,39 @@ interface ToolDefinition {
   readonly inputSchema?: Record<string, unknown>;
 }
 
+/**
+ * Deliberately lean: these two tools are appended to every tools/list, so their
+ * descriptions and schemas are a per-turn tax on the context budget. Measured at
+ * ~1,363 bytes in v0.1.0; every word here is paid for on every turn (see the
+ * roadmap's "Schema bill" open point).
+ */
 const sluiceToolDefinitions: readonly ToolDefinition[] = [
   {
     name: SLUICE_FETCH_PAGE,
-    title: 'Sluice: fetch spill page',
     description:
-      'Read one page of a tool response that Sluice stored locally instead of returning in full. ' +
-      'spill_id comes from the [sluice] notice in the original response. ' +
-      'A trailing [sluice page n/m] marker is appended when the spill has more than one page.',
+      'Read one page of a stored spill (spill_id from the notice). ' +
+      'Appends [sluice page n/m] when the spill has more than one page.',
     inputSchema: {
       type: 'object',
       properties: {
-        spill_id: { type: 'string', description: 'Spill identifier from the notice, for example "s7".' },
-        page: { type: 'integer', minimum: 1, description: 'Page number, 1-based. Defaults to 1.' },
-        page_size: {
-          type: 'integer',
-          minimum: 1,
-          maximum: MAX_PAGE_CHARS,
-          description: 'Characters per page. Defaults to the spill page size (2000).',
-        },
+        spill_id: { type: 'string' },
+        page: { type: 'integer', minimum: 1 },
+        page_size: { type: 'integer', minimum: 1, maximum: MAX_PAGE_CHARS },
       },
       required: ['spill_id'],
     },
   },
   {
     name: SLUICE_SEARCH_SPILL,
-    title: 'Sluice: search spill',
     description:
-      'Search a stored spill with SQLite FTS5 query syntax (words, quoted phrases, OR, prefix with *). ' +
-      'Returns matching snippets with the page each match falls on, so only relevant pages need fetching.',
+      'Search a stored spill with FTS5 syntax (words, "quoted phrases", OR, prefix*). ' +
+      'Returns snippets with the page each match falls on.',
     inputSchema: {
       type: 'object',
       properties: {
-        spill_id: { type: 'string', description: 'Spill identifier from the notice, for example "s7".' },
-        query: { type: 'string', description: 'FTS5 query, for example "invoice OR carrier".' },
-        limit: { type: 'integer', minimum: 1, maximum: MAX_SEARCH_LIMIT, description: 'Maximum matches. Defaults to 10.' },
+        spill_id: { type: 'string' },
+        query: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: MAX_SEARCH_LIMIT },
       },
       required: ['spill_id', 'query'],
     },
@@ -128,6 +132,7 @@ export class Pipeline {
   private readonly store: SpillStore;
   private readonly previewChars: number;
   private readonly redactor?: Redactor | undefined;
+  private readonly redactionFilter?: ((toolName: string) => boolean) | undefined;
   private readonly projector?: Projector | undefined;
   private readonly pending = new Map<string, PendingCall>();
   /** Tool names the upstream itself defines; a name owned by the upstream is never intercepted. */
@@ -138,6 +143,7 @@ export class Pipeline {
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     this.previewChars = options.previewChars ?? DEFAULT_PREVIEW_CHARS;
     this.redactor = options.redactor;
+    this.redactionFilter = options.redactionFilter;
     this.projector = options.projector;
   }
 
@@ -263,13 +269,15 @@ export class Pipeline {
     }
 
     const originalBytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
-    const redactionBefore = this.redactor?.counts();
+    const shouldRedact =
+      this.redactor !== undefined && (this.redactionFilter?.(toolName ?? 'unknown') ?? true);
+    const redactionBefore = shouldRedact ? this.redactor?.counts() : undefined;
 
-    // Stage 1 and 2: projection, then redaction, on every text item.
+    // Stage 1 and 2: projection, then (when enabled for this tool) redaction.
     const shaped = texts.map((text) => {
       const projected =
         this.projector?.apply(toolName ?? 'unknown', text) ?? { text, changed: false };
-      const redacted = this.redactor?.redact(projected.text) ?? projected.text;
+      const redacted = shouldRedact && this.redactor ? this.redactor.redact(projected.text) : projected.text;
       return { text: redacted, changed: projected.changed || redacted !== projected.text };
     });
     const shapedChanged = shaped.some((item) => item.changed);
@@ -283,10 +291,11 @@ export class Pipeline {
       return shapedChanged ? { ...response, result: candidate } : undefined;
     }
 
-    // Stage 3: spill the already-shaped text. The store never sees anything unmasked.
+    // Stage 3: spill the already-shaped text. The store never sees anything unmasked
+    // (unless redaction was deliberately disabled for this tool by configuration).
     const body = shaped.map((item) => item.text).join('\n');
     const summary = this.store.spill(toolName ?? 'unknown', body);
-    const notice = this.buildNotice(summary, bytes);
+    const notice = this.buildNotice(summary, bytes, shouldRedact);
     const { content: _content, structuredContent: _structuredContent, ...rest } = candidate;
     const spilled = {
       ...response,
@@ -335,14 +344,18 @@ export class Pipeline {
     }
   }
 
-  private buildNotice(summary: ReturnType<SpillStore['spill']>, bytes: number): string {
+  private buildNotice(
+    summary: ReturnType<SpillStore['spill']>,
+    bytes: number,
+    masked: boolean,
+  ): string {
     const preview = this.previewBody(summary);
     const hours = Math.max(1, Math.round(this.store.ttlMs / 3_600_000));
-    const masked = this.redactor ? 'secrets masked; ' : '';
+    const maskedClause = masked ? 'secrets masked; ' : '';
     return (
       `[sluice] The "${summary.toolName}" response was ${bytes} bytes, over the ` +
       `${this.maxResponseBytes}-byte limit, so Sluice stored it locally as spill ${summary.id} ` +
-      `(${summary.pageCount} pages of ${summary.pageChars} chars; ${masked}expires in ${hours} h).\n` +
+      `(${summary.pageCount} pages of ${summary.pageChars} chars; ${maskedClause}expires in ${hours} h).\n` +
       `Preview: ${preview}\n` +
       `Read it with ${SLUICE_FETCH_PAGE} (spill_id "${summary.id}", page 1, optional page_size) ` +
       `or find what you need with ${SLUICE_SEARCH_SPILL} (spill_id "${summary.id}", query "...").`

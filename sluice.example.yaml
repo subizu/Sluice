@@ -15,8 +15,18 @@ ttlHours: 24
 
 # Replace secrets and personal data with stable placeholders such as [EMAIL_1]
 # before anything reaches the model or the local store. Default: true.
+# Per-tool overrides: for example, directory listings where the model needs exact
+# names can go unmasked while file contents stay masked.
 redaction:
   enabled: true
+  tools:
+    list_directory: false
+    directory_tree: false
+
+# Preset for the official filesystem server
+# (@modelcontextprotocol/server-filesystem): listings are what the model needs,
+# so they pass unmasked above; file contents keep the masking. No projection
+# rules are needed for it — the byte budget does the work.
 
 # Per-tool JSON field projection, applied before the byte budget is measured.
 # Paths are dot-separated; * matches any object key or array index.

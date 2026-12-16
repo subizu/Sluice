@@ -23,6 +23,8 @@ const configSchema = z
     redaction: z
       .object({
         enabled: z.boolean().optional(),
+        /** Per-tool override: true or false beats the global setting for that tool. */
+        tools: z.record(z.string(), z.boolean()).optional(),
       })
       .strict()
       .optional(),
@@ -35,6 +37,8 @@ export interface SluiceConfig {
   readonly pageChars?: number | undefined;
   readonly ttlHours?: number | undefined;
   readonly redactionEnabled: boolean;
+  /** Per-tool redaction overrides; a missing tool name falls back to the global setting. */
+  readonly redactionTools: Readonly<Record<string, boolean>>;
   readonly projection: Readonly<
     Record<string, { readonly drop?: readonly string[] | undefined; readonly keep?: readonly string[] | undefined }>
   >;
@@ -75,6 +79,7 @@ export function parseSluiceConfig(source: string): SluiceConfig {
     ...(value.pageChars !== undefined ? { pageChars: value.pageChars } : {}),
     ...(value.ttlHours !== undefined ? { ttlHours: value.ttlHours } : {}),
     redactionEnabled: value.redaction?.enabled ?? DEFAULT_REDACTION_ENABLED,
+    redactionTools: value.redaction?.tools ?? {},
     projection: value.projection ?? {},
   };
 }
