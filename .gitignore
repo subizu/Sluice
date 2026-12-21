@@ -11,6 +11,9 @@ dist/
 *.sqlite-shm
 .sluice/
 
+# Efficacy run artifacts (measurement logs and per-task spill stores)
+eval/runs/
+
 # Environment and secrets
 .env
 .env.*
