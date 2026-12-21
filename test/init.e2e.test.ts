@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -15,6 +15,8 @@ import { parse as parseJsonc } from 'jsonc-parser';
  */
 
 const CLI = fileURLToPath(new URL('../dist/src/adapters/cli.js', import.meta.url));
+/** The launcher init writes depends on the platform; both spellings are correct where they run. */
+const NPM_LAUNCHER = process.platform === 'win32' ? 'npx.cmd' : 'npx';
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -154,7 +156,7 @@ describe('sluice init on a generic .mcp.json', () => {
       other: { unrelated: boolean };
       mcpServers: Record<string, { command?: string; args?: string[]; env?: Record<string, string>; url?: string }>;
     };
-    expect(after.mcpServers.everything!.command).toBe('npx.cmd'); // Windows platform
+    expect(after.mcpServers.everything!.command).toBe(NPM_LAUNCHER);
     expect(after.mcpServers.everything!.args).toEqual([
       '-y', '@subizu/sluice', 'wrap', '--', 'npx', '-y', '@modelcontextprotocol/server-everything',
     ]);
@@ -250,7 +252,7 @@ describe('sluice init on an OpenCode V2 config', () => {
     // The file keeps its comments, so parse it as JSONC.
     const parsed = parseJsonc(text) as { mcp: { servers: Record<string, { command: string[] }> } };
     expect(parsed.mcp.servers.local!.command).toEqual([
-      'npx.cmd', '-y', '@subizu/sluice', 'wrap', '--', 'node', 'server.js',
+      NPM_LAUNCHER, '-y', '@subizu/sluice', 'wrap', '--', 'node', 'server.js',
     ]);
     // Secret environment values stay out of all output.
     expect(applied.stdout + applied.stderr).not.toContain('opencode-secret-99');
