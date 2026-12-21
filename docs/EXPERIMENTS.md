@@ -104,7 +104,10 @@ hand-built cmd.exe quoting broke `npm pack`. Fixed by comparing real paths on bo
 `isSameEntryPath` with unit tests including a POSIX symlink case) and by spawning npm
 and the installed bins through the existing `cross-spawn` dependency, with captured
 stdout/stderr embedded in any pack/install assertion failure so CI annotations show the
-underlying error. Full suite: **248 passed, 3 skipped**.
+underlying error. Full suite: **248 passed, 3 skipped**. The second CI pass exposed one
+test-harness slip in the new symlink test (it created `bin/sluice` without the `bin/`
+directory, an ENOENT on Ubuntu; invisible locally because the test early-returns on
+Windows) — fixed by creating the directory first (commit `748508b` follow-up).
 
 ---
 

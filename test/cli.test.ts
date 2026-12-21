@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -23,6 +23,8 @@ describe('isSameEntryPath (direct-run detection)', () => {
     const real = join(dir, 'real-cli.js');
     writeFileSync(real, '', 'utf8');
     const link = join(dir, 'bin', 'sluice');
+    // npm's global prefix has bin/ as a directory of its own; create it before symlinking.
+    mkdirSync(join(dir, 'bin'), { recursive: true });
     symlinkSync(real, link);
     // npm's POSIX global bin is exactly this shape: a symlink whose path differs
     // lexically from the module's real path.
