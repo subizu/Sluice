@@ -255,22 +255,60 @@ export function wrapTokens(original: readonly string[], options: WrapOptions): s
 
 /**
  * Detects an existing Sluice wrapper in a token list so a second apply never nests
- * wrappers. Recognizes the npx launcher, the global `sluice` command, and local
- * development invocations of `.../adapters/cli.js`.
+ * wrappers. Only the tokens BEFORE the `--` separator may identify the wrapper —
+ * anything after it belongs to the upstream command and must never trigger detection.
+ *
+ * Recognized wrapper regions (the part before `wrap`):
+ * - `npx` / `npx.cmd`, optional `-y` / `--yes`, then `@subizu/sluice` or a versioned
+ *   `@subizu/sluice@x.y.z` (the published-package launchers).
+ * - `sluice` / `sluice.cmd` (the global install).
+ * - `adapters/cli.js` by path, or `node <path>/adapters/cli.js` (the documented
+ *   development form).
  */
 export function isWrappedTokens(tokens: readonly string[]): boolean {
-  const wrapIndex = tokens.indexOf('wrap');
   const separatorIndex = tokens.lastIndexOf('--');
-  if (wrapIndex === -1 || separatorIndex === -1 || separatorIndex <= wrapIndex) {
+  if (separatorIndex < 1) {
     return false;
   }
-  const first = tokens[0] ?? '';
-  return (
-    tokens.includes('@subizu/sluice') ||
-    first === 'sluice' ||
-    first === 'sluice.cmd' ||
-    first.endsWith('adapters/cli.js')
-  );
+  const region = tokens.slice(0, separatorIndex);
+  const wrapIndex = region.indexOf('wrap');
+  if (wrapIndex < 1) {
+    return false;
+  }
+  const beforeWrap = region.slice(0, wrapIndex);
+
+  // Global install: `sluice wrap -- ...` or `sluice.cmd wrap -- ...`.
+  if (beforeWrap.length === 1 && (beforeWrap[0] === 'sluice' || beforeWrap[0] === 'sluice.cmd')) {
+    return true;
+  }
+
+  // Published package: `npx [-y|--yes...] @subizu/sluice[@version] wrap -- ...`.
+  if (beforeWrap.length >= 2 && (beforeWrap[0] === 'npx' || beforeWrap[0] === 'npx.cmd')) {
+    const packageToken = beforeWrap[beforeWrap.length - 1]!;
+    const flags = beforeWrap.slice(1, -1);
+    const isSluicePackage =
+      packageToken === '@subizu/sluice' || /^@subizu\/sluice@[A-Za-z0-9][A-Za-z0-9._-]*$/.test(packageToken);
+    if (isSluicePackage && flags.every((flag) => flag === '-y' || flag === '--yes')) {
+      return true;
+    }
+  }
+
+  // Documented development form: `<path>/adapters/cli.js wrap -- ...` or
+  // `node <path>/adapters/cli.js wrap -- ...`.
+  if (beforeWrap.length === 1 && isCliToken(beforeWrap[0]!)) {
+    return true;
+  }
+  if (beforeWrap.length === 2 && beforeWrap[0] === 'node' && isCliToken(beforeWrap[1]!)) {
+    return true;
+  }
+
+  return false;
+}
+
+/** Matches the built CLI entry point by path, forward or backslashes, with or without directory prefix. */
+function isCliToken(token: string): boolean {
+  const normalized = token.replaceAll('\\', '/');
+  return normalized === 'adapters/cli.js' || normalized.endsWith('/adapters/cli.js');
 }
 
 // ------------------------------------------------------------------ discovery helpers
@@ -367,11 +405,16 @@ function planGenericEntry(entry: unknown): EntryPlan {
   if (entry.url !== undefined) {
     return { skip: 'remote-entry' };
   }
-  if (typeof entry.command !== 'string') {
+  if (typeof entry.command !== 'string' || entry.command.trim() === '') {
     return { skip: 'missing-command' };
   }
   const args = entry.args === undefined ? [] : entry.args;
   if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) {
+    return { skip: 'malformed-args' };
+  }
+  // An empty or blank token in the command line can never execute; refuse it rather
+  // than build a wrapper around a broken command.
+  if (args.some((arg) => arg.trim() === '')) {
     return { skip: 'malformed-args' };
   }
   const command = [entry.command, ...args];
@@ -397,6 +440,10 @@ function planOpencodeEntry(entry: unknown): EntryPlan {
   }
   if (!command.every((token) => typeof token === 'string')) {
     return { skip: 'malformed-args' };
+  }
+  // An empty or blank executable (or any empty token) can never execute; refuse it.
+  if (command.some((token) => token.trim() === '')) {
+    return command[0]!.trim() === '' ? { skip: 'missing-command' } : { skip: 'malformed-args' };
   }
   if (isWrappedTokens(command)) {
     return { skip: 'already-wrapped' };

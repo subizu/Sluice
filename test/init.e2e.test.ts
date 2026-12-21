@@ -213,6 +213,24 @@ describe('sluice init on a generic .mcp.json', () => {
     expect(result.stderr).toContain('--config');
     expect(readFileSync(join(root, '.mcp.json'), 'utf8')).toBe(GENERIC_CONFIG);
   });
+
+  it('refuses to apply with no server selected, while the dry run still previews all entries', async () => {
+    const root = makeRoot('.mcp.json', GENERIC_CONFIG);
+
+    // Apply without --server never wraps every entry implicitly.
+    const applyAll = await runInit(['--config', '.mcp.json', '--apply', '--backup-dir', join(root, 'backups')], root);
+    expect(applyAll.code).toBe(2);
+    expect(applyAll.stderr).toContain('--server');
+    expect(readFileSync(join(root, '.mcp.json'), 'utf8')).toBe(GENERIC_CONFIG);
+
+    // The dry run with no --server deliberately previews every supported entry.
+    const preview = await runInit(['--config', '.mcp.json'], root);
+    expect(preview.code).toBe(0);
+    expect(preview.stdout).toContain('everything');
+    expect(preview.stdout).toContain('remote');
+    expect(preview.stdout).toContain('skipped');
+    expect(readFileSync(join(root, '.mcp.json'), 'utf8')).toBe(GENERIC_CONFIG);
+  });
 });
 
 describe('sluice init on an OpenCode V2 config', () => {
@@ -243,6 +261,17 @@ describe('sluice init on an OpenCode V2 config', () => {
     const result = await runInit(['--config', 'opencode.json'], root);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('older OpenCode');
+  });
+
+  it('rejects empty command tokens instead of wrapping broken commands', async () => {
+    const root = makeRoot(
+      'opencode.jsonc',
+      '{ "mcp": { "servers": { "blank": { "type": "local", "command": ["", "x"] }, "blank-arg": { "type": "local", "command": ["node", " "] } } } }',
+    );
+    const result = await runInit(['--config', 'opencode.jsonc'], root);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('blank: skipped (no local command to wrap)');
+    expect(result.stdout).toContain('blank-arg: skipped (arguments are not an array of strings)');
   });
 });
 

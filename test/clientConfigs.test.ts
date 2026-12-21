@@ -122,6 +122,26 @@ describe('isWrappedTokens', () => {
     expect(isWrappedTokens(['node', 'server.js'])).toBe(false);
     expect(isWrappedTokens(['wrap', 'npx'])).toBe(false);
   });
+
+  it('recognizes the documented development form and versioned npx launches', () => {
+    // The documented development form: node <path>/adapters/cli.js wrap -- ...
+    expect(
+      isWrappedTokens(['node', 'C:/Repos/Sluice/dist/src/adapters/cli.js', 'wrap', '--', 'npx.cmd', '-y', 'pkg']),
+    ).toBe(true);
+    expect(isWrappedTokens(['node', 'dist\\src\\adapters\\cli.js', 'wrap', '--', 'node', 's.js'])).toBe(true);
+    expect(isWrappedTokens(['dist/src/adapters/cli.js', 'wrap', '--', 'node', 's.js'])).toBe(true);
+    // Versioned and unversioned published package, both spellings of the yes flag.
+    expect(isWrappedTokens(['npx', '-y', '@subizu/sluice@0.2.0', 'wrap', '--', 'node', 's.js'])).toBe(true);
+    expect(isWrappedTokens(['npx.cmd', '--yes', '@subizu/sluice@1.0.0', 'wrap', '--config', 'x.yaml', '--', 'node', 's.js'])).toBe(true);
+  });
+
+  it('does not fire on unrelated later arguments or foreign launchers', () => {
+    // The package name appears only in the upstream part, after the separator.
+    expect(isWrappedTokens(['node', 'server.js', '--flag', '@subizu/sluice', '--'])).toBe(false);
+    expect(isWrappedTokens(['mybin', 'run', 'wrap', 'x', '--', '@subizu/sluice', 'wrap', '--', 'node', 's.js'])).toBe(false);
+    // Launchers Sluice never generates must not be treated as already wrapped.
+    expect(isWrappedTokens(['npm', 'exec', '@subizu/sluice', 'wrap', '--', 'node', 's.js'])).toBe(false);
+  });
 });
 
 describe('planGenericMcp', () => {
@@ -174,6 +194,24 @@ describe('planGenericMcp', () => {
     expect(plan.ok).toBe(false);
     expect((plan as { code: string }).code).toBe('unsupported-schema');
     expect((plan as { message: string }).message).toContain('VS Code');
+  });
+
+  it('rejects empty executable and blank argument tokens', () => {
+    const text = `{
+  "mcpServers": {
+    "blank-command": { "command": "", "args": ["x"] },
+    "blank-arg": { "command": "node", "args": ["a", ""] },
+    "whitespace": { "command": "   " }
+  }
+}`;
+    const plan = planGenericMcp(text, ['blank-command', 'blank-arg', 'whitespace'], WRAP_OPTIONS_NIX);
+    expect(plan.ok).toBe(true);
+    const entries = (plan as unknown as { entries: { server: string; reason?: string }[] }).entries;
+    expect(entries.map((entry) => [entry.server, entry.reason])).toEqual([
+      ['blank-command', 'missing-command'],
+      ['blank-arg', 'malformed-args'],
+      ['whitespace', 'missing-command'],
+    ]);
   });
 
   it('rejects duplicate keys and invalid JSON', () => {

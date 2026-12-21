@@ -47,7 +47,8 @@ const INIT_USAGE = `Usage:
   sluice init --rollback BACKUP_ID [--backup-dir PATH]
 
 Default is a dry run: nothing is written. --apply is required to change a file,
-and apply always requires an explicit --config path.
+and apply always requires an explicit --config path and at least one --server
+(apply never wraps every entry implicitly; the dry run previews all of them).
 Clients supported: generic .mcp.json (mcpServers) and OpenCode V2 (mcp.servers,
 type "local", command array). VS Code and the older OpenCode shape are not
 supported in this phase.`;
@@ -205,6 +206,17 @@ async function runInit(options: InitOptions): Promise<number> {
     return 2;
   }
 
+  // --- apply never wraps every entry implicitly -----------------------------
+  // A dry run with no --server deliberately previews all supported entries; an apply
+  // must name what it wraps, so nothing is ever changed by accident.
+  if (options.apply && options.servers.length === 0) {
+    writeErr(
+      'Apply requires at least one --server NAME. Re-run without --apply first to preview every entry, ' +
+        'then apply with the entries you want.',
+    );
+    return 2;
+  }
+
   // --- validate --sluice-config before any write ----------------------------
   if (options.sluiceConfigPath !== undefined) {
     const resolved = resolveConfigPath(options.sluiceConfigPath, workingDir);
@@ -230,10 +242,13 @@ async function runInit(options: InitOptions): Promise<number> {
     windows: process.platform === 'win32',
     ...(options.sluiceConfigPath !== undefined ? { sluiceConfigPath: options.sluiceConfigPath } : {}),
   };
+  // No --server on a dry run deliberately previews every supported entry; an empty
+  // selection must be treated as "all" here (apply already refuses an empty selection).
+  const selected = options.servers.length > 0 ? options.servers : undefined;
   const plan =
     client === 'generic-mcp'
-      ? planGenericMcp(text, options.servers, wrapOptions)
-      : planOpencode(text, options.servers, wrapOptions);
+      ? planGenericMcp(text, selected, wrapOptions)
+      : planOpencode(text, selected, wrapOptions);
 
   if (!plan.ok) {
     writeErr(plan.message);
