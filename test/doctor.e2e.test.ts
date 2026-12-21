@@ -123,6 +123,7 @@ describe('sluice doctor --verify', () => {
       schema: string;
       verification: {
         ok: boolean;
+        cleanup: string;
         catalogDiffOnlySluiceTools: boolean;
         echoUnchanged: boolean;
         pagingComplete: boolean;
@@ -141,6 +142,7 @@ describe('sluice doctor --verify', () => {
 
     expect(report.schema).toBe('sluice.doctor/v1');
     expect(report.verification.ok).toBe(true);
+    expect(report.verification.cleanup).toBe('ok');
     expect(report.verification.catalogDiffOnlySluiceTools).toBe(true);
     expect(report.verification.echoUnchanged).toBe(true);
     expect(report.verification.pagingComplete).toBe(true);

@@ -197,6 +197,7 @@ export async function runDoctorCommand(argv: readonly string[]): Promise<number>
     verification: {
       ok: outcome.ok,
       failureCode: outcome.failureCode ?? null,
+      ...(outcome.cleanup !== undefined ? { cleanup: outcome.cleanup } : {}),
       ...(outcome.flags !== undefined ? { flags: outcome.flags } : {}),
       ...(outcome.numbers !== undefined ? { numbers: outcome.numbers } : {}),
     },

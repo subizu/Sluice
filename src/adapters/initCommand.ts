@@ -217,11 +217,14 @@ async function runInit(options: InitOptions): Promise<number> {
     return 2;
   }
 
-  // --- validate --sluice-config before any write ----------------------------
-  if (options.sluiceConfigPath !== undefined) {
-    const resolved = resolveConfigPath(options.sluiceConfigPath, workingDir);
+  // --- resolve and validate --sluice-config before any write -----------------
+  // Resolved ONCE: the absolute path is both what gets validated and what goes into
+  // the generated wrapper, so the client can launch from any working directory.
+  const sluiceConfigResolved =
+    options.sluiceConfigPath !== undefined ? resolveConfigPath(options.sluiceConfigPath, workingDir) : undefined;
+  if (sluiceConfigResolved !== undefined) {
     try {
-      loadConfig(resolved);
+      loadConfig(sluiceConfigResolved);
     } catch (error) {
       writeErr(error instanceof Error ? error.message : String(error));
       return 2;
@@ -240,7 +243,7 @@ async function runInit(options: InitOptions): Promise<number> {
   const wrapOptions = {
     launcher: options.launcher,
     windows: process.platform === 'win32',
-    ...(options.sluiceConfigPath !== undefined ? { sluiceConfigPath: options.sluiceConfigPath } : {}),
+    ...(sluiceConfigResolved !== undefined ? { sluiceConfigPath: sluiceConfigResolved } : {}),
   };
   // No --server on a dry run deliberately previews every supported entry; an empty
   // selection must be treated as "all" here (apply already refuses an empty selection).

@@ -182,6 +182,40 @@ describe('doctor verification cleanup', () => {
     }
     expect(after).toBeLessThanOrEqual(before);
   });
+
+  it('shares one cleanup operation: concurrent callers await the same promise', { timeout: 120_000 }, async () => {
+    // A signal-triggered cleanup racing the normal one must JOIN the in-flight
+    // operation, not return early and remove the temporary directory while clients and
+    // child processes are still active.
+    let captured: (() => Promise<void>) | undefined;
+    const { cliPath, fixturePath } = resolveRuntimePaths();
+    const outcome = await runVerification(cliPath, fixturePath, {
+      onCleanup: (cleanup) => {
+        captured = cleanup;
+      },
+    });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.cleanup).toBe('ok');
+
+    // Two concurrent cleanup calls resolve to the SAME shared, already-complete
+    // operation; neither re-runs anything.
+    const first = captured!();
+    const second = captured!();
+    expect(second).toBe(first);
+    await expect(first).resolves.toBeUndefined();
+  });
+
+  it('never reports success when cleanup failed: sanitized failure outcome', { timeout: 120_000 }, async () => {
+    const { cliPath, fixturePath } = resolveRuntimePaths();
+    // The verification itself passes; the simulated cleanup failure must turn the
+    // outcome honest, with a stable code and no raw error text.
+    const outcome = await runVerification(cliPath, fixturePath, { simulateCleanupFailure: true });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.failureCode).toBe('cleanup-failed');
+    expect(outcome.cleanup).toBe('failed');
+    // The checks that did run are still reported faithfully.
+    expect(outcome.flags?.metricsReconciled).toBe(true);
+  });
 });
 
 describe('doctor report', () => {
@@ -230,6 +264,7 @@ describe('doctor report', () => {
       [
         'catalogDiffOnlySluiceTools',
         'catalogOverheadBytes',
+        'cleanup',
         'directBytes',
         'echoUnchanged',
         'failureCode',

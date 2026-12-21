@@ -11,6 +11,7 @@ import {
   normalizeClientKind,
   planGenericMcp,
   planOpencode,
+  summarizeWrapped,
   wrapTokens,
 } from '../src/clients/clientConfigs.js';
 
@@ -108,6 +109,16 @@ describe('wrapTokens', () => {
   it('inserts --config after wrap and preserves argument order', () => {
     const wrapped = wrapTokens(['a', 'b', 'c'], { ...WRAP_OPTIONS_NIX, sluiceConfigPath: 'sluice.yaml' });
     expect(wrapped).toEqual(['npx', '-y', '@subizu/sluice', 'wrap', '--config', 'sluice.yaml', '--', 'a', 'b', 'c']);
+  });
+
+  it('masks a home-directory --config path inside the launcher summary', () => {
+    const sluiceConfig = join(homedir(), 'sluice-private', 'sluice.yaml');
+    const wrapped = wrapTokens(['node', 'server.js'], { ...WRAP_OPTIONS_NIX, sluiceConfigPath: sluiceConfig });
+    const summary = summarizeWrapped(wrapped, ['node', 'server.js']);
+    // The structure is shown with the masked path, never the unmasked home directory.
+    expect(summary).toContain('--config ~/sluice-private/sluice.yaml');
+    expect(summary).not.toContain(homedir());
+    expect(summary).toContain('npx -y @subizu/sluice wrap');
   });
 });
 

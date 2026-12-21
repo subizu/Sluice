@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -141,6 +141,32 @@ describe('applyTransaction', () => {
     expect(readFileSync(first, 'utf8')).toBe('{"a":1}');
     // The externally changed second file was never touched by Sluice.
     expect(readFileSync(second, 'utf8')).toBe('{"b":"externally-changed"}');
+  });
+
+  it('records a replaced target the moment it changes: a post-rename fault still restores every file', async () => {
+    const { root, backupRoot } = makeTemp();
+    const first = makeConfig(root, 'f1.json', '{"a":1}');
+    const second = makeConfig(root, 'f2.json', '{"b":1}');
+    // A fault AFTER the second file's rename: the bookkeeping must already include it,
+    // so the recovery loop restores BOTH files and never claims a partial recovery.
+    await expect(
+      applyTransaction(
+        [
+          { path: first, newText: '{"a":2}', originalText: '{"a":1}' },
+          { path: second, newText: '{"b":2}', originalText: '{"b":1}' },
+        ],
+        backupRoot,
+        {
+          afterReplace: (targetPath) => {
+            if (targetPath === second) {
+              throw new Error('injected post-rename failure');
+            }
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'io' });
+    expect(readFileSync(first, 'utf8')).toBe('{"a":1}');
+    expect(readFileSync(second, 'utf8')).toBe('{"b":1}');
   });
 
   it('restores every already-modified file when a later target fails preflight', async () => {
@@ -325,6 +351,55 @@ describe('manifest validation at rollback time', () => {
     rmSync(manifest.entries[0]!.backupPath);
     symlinkSync(decoy, manifest.entries[0]!.backupPath);
     await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('refuses to roll back when a target is missing or replaced by a symlink', async () => {
+    const { root, backupRoot } = makeTemp();
+    const path = makeConfig(root, 'preflight.json', 'original');
+    const { id } = await applyTransaction([{ path, newText: 'wrapped', originalText: 'original' }], backupRoot);
+
+    // Missing target: refused before any hash comparison or write.
+    rmSync(path);
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'conflict' });
+
+    if (process.platform !== 'win32') {
+      // Target replaced by a symlink: the preflight refuses; Sluice never writes through it.
+      const decoy = join(root, 'decoy.json');
+      writeFileSync(decoy, 'decoy-content', 'utf8');
+      symlinkSync(decoy, path);
+      await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'conflict' });
+      expect(readFileSync(decoy, 'utf8')).toBe('decoy-content');
+    }
+  });
+
+  it('rejects a manifest file that is a symlink (POSIX)', async () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const { root, backupRoot, id, manifestPath } = await makeTamperable();
+    const decoy = join(root, 'decoy-manifest.json');
+    writeFileSync(decoy, readFileSync(manifestPath, 'utf8'), 'utf8');
+    rmSync(manifestPath);
+    symlinkSync(decoy, manifestPath);
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('rejects a backup directory that is a symlink escaping the backup root (POSIX)', async () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const { root, backupRoot } = makeTemp();
+    const target = makeConfig(root, 'escape.json', 'original');
+    const { id } = await applyTransaction([{ path: target, newText: 'wrapped', originalText: 'original' }], backupRoot);
+    // Move the real backup elsewhere and symlink its old place: lexically the manifest
+    // still sits under the backup root, but realpath reveals the escape.
+    const escaped = join(root, 'escaped');
+    mkdirSync(escaped, { recursive: true });
+    const realBackup = join(backupRoot, id);
+    renameSync(realBackup, join(escaped, id));
+    symlinkSync(join(escaped, id), realBackup);
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'invalid-id' });
+    expect(readFileSync(target, 'utf8')).toBe('wrapped');
   });
 });
 

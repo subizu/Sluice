@@ -9,6 +9,7 @@ import { parse as parseJsonc } from 'jsonc-parser';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { FIXTURE_ECHO_TEXT, FIXTURE_TOOL_ECHO, FIXTURE_TOOL_NOISY } from '../src/doctor/fixturePayload.js';
+import { displayPath } from '../src/clients/clientConfigs.js';
 
 /**
  * Process-level `sluice init` tests: preview, apply, idempotence, rollback, edit
@@ -147,6 +148,44 @@ describe('sluice init on a generic .mcp.json', () => {
     }
     expect(applied.stdout + applied.stderr).not.toContain('Authorization');
   }, 60_000);
+
+  it('wraps the resolved absolute --sluice-config path and masks it in the summary', { timeout: 60_000 }, async () => {
+    const root = makeRoot('.mcp.json', GENERIC_CONFIG);
+    writeFileSync(join(root, 'sluice.yaml'), 'redaction:\n  enabled: true\n', 'utf8');
+    const resolved = join(root, 'sluice.yaml');
+    const shown = displayPath(resolved);
+
+    // The user passes a RELATIVE path; the summary shows the masked absolute form.
+    const preview = await runInit(
+      ['--config', '.mcp.json', '--server', 'everything', '--sluice-config', 'sluice.yaml'],
+      root,
+    );
+    expect(preview.code).toBe(0);
+    expect(preview.stdout).toContain(shown);
+    if (shown !== resolved) {
+      // When the path sits under the home directory, the unmasked form never appears.
+      expect(preview.stdout).not.toContain(resolved);
+    }
+
+    // The applied wrapper carries the ABSOLUTE path, so it works from any directory
+    // the client later launches from.
+    const applied = await runInit(
+      [
+        '--config', '.mcp.json', '--server', 'everything', '--apply',
+        '--backup-dir', join(root, 'backups'), '--sluice-config', 'sluice.yaml',
+      ],
+      root,
+    );
+    expect(applied.code).toBe(0);
+    const parsed = parseJsonc(readFileSync(join(root, '.mcp.json'), 'utf8')) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    expect(parsed.mcpServers.everything!.args).toContain('--config');
+    expect(parsed.mcpServers.everything!.args).toContain(resolved);
+    // The apply output prints no command tokens at all, so no path can leak there either.
+    expect(applied.stdout).not.toContain('[upstream arguments hidden]');
+    expect(applied.stdout).not.toContain('--config');
+  });
 
   it('applies with a backup, stays idempotent, and rolls back cleanly', async () => {
     const root = makeRoot('.mcp.json', GENERIC_CONFIG);

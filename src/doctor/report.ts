@@ -36,6 +36,7 @@ export interface DoctorReport {
     | {
         readonly ok: boolean;
         readonly failureCode: string | null;
+        readonly cleanup: 'ok' | 'failed';
         readonly catalogDiffOnlySluiceTools: boolean;
         readonly echoUnchanged: boolean;
         readonly pagingComplete: boolean;
@@ -67,6 +68,7 @@ export interface ReportInput {
   readonly verification: {
     readonly ok: boolean;
     readonly failureCode: string | null;
+    readonly cleanup?: 'ok' | 'failed' | undefined;
     readonly flags?: {
       catalogDiffOnlySluiceTools: boolean;
       echoUnchanged: boolean;
@@ -93,6 +95,7 @@ export function buildDoctorReport(input: ReportInput): DoctorReport {
       : {
           ok: input.verification.ok === true,
           failureCode: input.verification.failureCode === null ? null : safeToken(input.verification.failureCode),
+          cleanup: input.verification.cleanup === 'failed' ? ('failed' as const) : ('ok' as const),
           catalogDiffOnlySluiceTools: input.verification.flags?.catalogDiffOnlySluiceTools === true,
           echoUnchanged: input.verification.flags?.echoUnchanged === true,
           pagingComplete: input.verification.flags?.pagingComplete === true,

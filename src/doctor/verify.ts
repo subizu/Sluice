@@ -62,6 +62,8 @@ export interface VerifyOutcome {
   readonly numbers?: VerificationNumbers;
   readonly flags?: VerificationFlags;
   readonly failureCode?: string;
+  /** Sanitized cleanup status: 'failed' when closing clients or removing the temporary database did not fully succeed. */
+  readonly cleanup?: 'ok' | 'failed';
 }
 
 /** Test-facing overrides: short timeouts induce the failure/timeout cleanup paths. */
@@ -70,6 +72,11 @@ export interface VerifyOptions {
   readonly callTimeoutMs?: number | undefined;
   /** Receives the idempotent cleanup routine as soon as it exists, for signal wiring. */
   readonly onCleanup?: ((cleanup: () => Promise<void>) => void) | undefined;
+  /**
+   * Test hook only: simulates a cleanup failure (a close or temp-removal that did not
+   * fully succeed) so the sanitized failure outcome can be asserted deterministically.
+   */
+  readonly simulateCleanupFailure?: boolean | undefined;
 }
 
 interface ToolResult {
@@ -91,41 +98,48 @@ export async function runVerification(
   const dbPath = join(workDir, 'verify.db');
   const pairs: { client: Client; transport: StdioClientTransport }[] = [];
 
-  // Idempotent, bounded cleanup: close every client (escalating the child tree), then
-  // remove the temporary database directory with bounded retries.
-  let closed = false;
-  const closeAll = async (): Promise<void> => {
-    if (closed) {
-      return;
-    }
-    closed = true;
-    for (const pair of pairs) {
-      try {
-        await withTimeout(pair.client.close(), CLOSE_TIMEOUT_MS, 'cleanup-close');
-      } catch {
-        try {
-          await withTimeout(pair.transport.close(), CLOSE_TIMEOUT_MS, 'cleanup-transport');
-        } catch {
-          // Bounded and silent: cleanup failures never leak raw child errors.
+  // Centralized, bounded cleanup, SHARED as a single memoized promise: every caller —
+  // success path, failure path, timeout, signal handler — awaits the same complete
+  // operation, so cleanup can never run twice or interleave. A second call while a
+  // cleanup is in flight joins it instead of returning early (which previously let a
+  // concurrent cleanup remove the temporary directory while children were still active).
+  let cleanupFailed = false;
+  let closePromise: Promise<boolean> | undefined;
+  const closeClients = (): Promise<boolean> => {
+    if (closePromise === undefined) {
+      closePromise = (async (): Promise<boolean> => {
+        let allClosed = true;
+        for (const pair of pairs) {
+          try {
+            await withTimeout(pair.client.close(), CLOSE_TIMEOUT_MS, 'cleanup-close');
+          } catch {
+            try {
+              await withTimeout(pair.transport.close(), CLOSE_TIMEOUT_MS, 'cleanup-transport');
+            } catch {
+              // Bounded and sanitized: the failure is tracked, raw errors never leak.
+              allClosed = false;
+            }
+          }
         }
-      }
+        return allClosed;
+      })();
     }
+    return closePromise;
   };
-  let removed = false;
-  const removeTemp = (): void => {
-    if (removed) {
-      return;
+  let cleanupPromise: Promise<void> | undefined;
+  const cleanup = (): Promise<void> => {
+    if (cleanupPromise === undefined) {
+      cleanupPromise = (async (): Promise<void> => {
+        const closed = await closeClients();
+        const removed = removeTempDir(workDir);
+        cleanupFailed = !closed || !removed || options.simulateCleanupFailure === true;
+      })();
     }
-    removed = true;
-    removeTempDir(workDir);
-  };
-  const cleanup = async (): Promise<void> => {
-    await closeAll();
-    removeTemp();
+    return cleanupPromise;
   };
   options.onCleanup?.(cleanup);
 
-  try {
+  const attempt = async (): Promise<VerifyOutcome> => {
     // 1-2. Two real subprocess chains: direct, and through the built CLI. Child stderr is
     // piped and discarded so fixture diagnostics never reach the doctor's own streams.
     const direct = new Client({ name: 'sluice-doctor', version: '0' });
@@ -272,7 +286,8 @@ export async function runVerification(
     const pagingComplete = reconstructed === expected && whole === expected;
 
     // 10. Close both clients and let the child trees exit before touching SQLite files.
-    await closeAll();
+    // (Memoized: the final cleanup below reuses the same completed close operation.)
+    await closeClients();
 
     // Fresh database metrics must reconcile exactly, including the echo response.
     const store = new SpillStore({ dbPath });
@@ -310,11 +325,28 @@ export async function runVerification(
     };
     const failedCode = firstFailedFlag(flags);
     return failedCode === undefined ? { ok: true, numbers, flags } : { ok: false, numbers, flags, failureCode: failedCode };
+  };
+
+  // Whatever happens — success, failure, or a thrown error — cleanup runs exactly once,
+  // completes before the outcome is finalized, and its own failures are never hidden.
+  let outcome: VerifyOutcome;
+  try {
+    outcome = await attempt();
   } catch (error) {
-    return { ok: false, failureCode: failureCodeFrom(error) };
-  } finally {
-    await cleanup();
+    outcome = { ok: false, failureCode: failureCodeFrom(error) };
   }
+  await cleanup();
+  if (cleanupFailed) {
+    // A verification never reports success when cleanup failed: processes may remain or
+    // the temporary database may still exist. Sanitized to a stable code, never a raw error.
+    return {
+      ...outcome,
+      ok: false,
+      cleanup: 'failed',
+      ...(outcome.failureCode === undefined ? { failureCode: 'cleanup-failed' } : {}),
+    };
+  }
+  return { ...outcome, cleanup: 'ok' };
 }
 
 /** Resolves the built CLI and fixture paths, working from both dist and vitest contexts. */
@@ -354,17 +386,18 @@ async function callTool(
 /**
  * Bounded removal of the temporary database directory. Windows can transiently report
  * EBUSY/EPERM while child processes are exiting, so retries are bounded and failures are
- * swallowed — cleanup never leaks raw filesystem errors to the caller's streams.
+ * reported as a boolean (never a raw filesystem error) so the caller can record them.
  */
-function removeTempDir(dir: string): void {
+function removeTempDir(dir: string): boolean {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-      return;
+      return true;
     } catch {
-      // Retry; after the last attempt, give up silently.
+      // Retry; after the last attempt, report the failure.
     }
   }
+  return false;
 }
 
 /**

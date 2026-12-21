@@ -385,10 +385,13 @@ export function displayCommand(tokens: readonly string[]): string {
   return tokens.length > 1 ? `${executable} [upstream arguments hidden]` : executable;
 }
 
-/** Sanitized summary of a wrapped command: the Sluice launcher in full, the upstream executable with arguments hidden. */
+/** Sanitized summary of a wrapped command: the Sluice launcher (paths masked) in full, the upstream executable with arguments hidden. */
 export function summarizeWrapped(wrapped: readonly string[], original: readonly string[]): string {
   const separatorIndex = wrapped.lastIndexOf('--');
-  const launcher = separatorIndex >= 0 ? wrapped.slice(0, separatorIndex + 1).join(' ') : wrapped.join(' ');
+  const launcher =
+    separatorIndex >= 0
+      ? wrapped.slice(0, separatorIndex + 1).map((token) => displayPath(token)).join(' ')
+      : wrapped.map((token) => displayPath(token)).join(' ');
   return `${launcher} ${displayCommand(original)}`;
 }
 

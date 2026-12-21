@@ -7,6 +7,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -91,11 +92,15 @@ export interface ApplyTarget {
 }
 
 /**
- * Diagnostic hooks, used by tests to inject drift at precise points. `beforeWrite` runs
- * immediately before each target replacement, right before the hash recheck that guards it.
+ * Diagnostic hooks, used by tests to inject drift and faults at precise points.
+ * `beforeWrite` runs immediately before each target replacement, right before the hash
+ * recheck that guards it. `afterReplace` runs immediately AFTER a target has been
+ * replaced AND recorded as modified — a throw there simulates any future failure that
+ * happens after the rename, proving the bookkeeping contract.
  */
 export interface TransactionHooks {
   readonly beforeWrite?: ((targetPath: string) => void) | undefined;
+  readonly afterReplace?: ((targetPath: string) => void) | undefined;
 }
 
 export interface ApplyResult {
@@ -205,7 +210,9 @@ export async function applyTransaction(
   const rollbackSuffix = usesDefaultRoot ? '' : ` --backup-dir "${backupRoot}"`;
 
   // 3. Write targets atomically. The hash is rechecked immediately before EACH
-  //    replacement, so drift that appears mid-apply is still caught.
+  //    replacement, so drift that appears mid-apply is still caught. Each target is
+  //    recorded as modified the instant its rename completes — before any other step —
+  //    so a failure after a replacement can never fall out of the bookkeeping.
   const modified: typeof checked = [];
   try {
     for (const item of checked) {
@@ -217,8 +224,10 @@ export async function applyTransaction(
           'The file changed while Sluice was applying the edit. Nothing was lost; re-run the command.',
         );
       }
-      atomicWrite(item.absolute, item.newText, item.mode);
-      modified.push(item);
+      atomicWrite(item.absolute, item.newText, item.mode, () => {
+        modified.push(item);
+        hooks?.afterReplace?.(item.absolute);
+      });
     }
   } catch (error) {
     // Restore every already-modified file from the original bytes. If restoration
@@ -269,12 +278,37 @@ export async function rollbackTransaction(
   if (!existsSync(manifestPath)) {
     throw new TransactionError('not-found', 'No backup with that id exists under the backup directory.');
   }
+  // The manifest itself must be a regular file, and the backup directory must really be
+  // inside the backup root once symlinks are resolved — a symlinked <root>/<id> pointing
+  // elsewhere is an escape, rejected like any traversal.
+  if (!isRegularNonSymlink(manifestPath)) {
+    throw new TransactionError('not-found', 'The backup manifest is not readable. Nothing was changed.');
+  }
+  let realRoot: string;
+  let realBackupDir: string;
+  try {
+    realRoot = realpathSync(resolvedRoot);
+    realBackupDir = realpathSync(backupDir);
+  } catch {
+    throw new TransactionError('not-found', 'The backup manifest is not readable. Nothing was changed.');
+  }
+  if (realBackupDir !== realRoot && !realBackupDir.startsWith(`${realRoot}${sep}`)) {
+    throw new TransactionError('invalid-id', 'That is not a valid backup id.');
+  }
   const manifest = loadManifest(manifestPath, id, backupDir);
 
   // Classify every target first; any external drift aborts the whole rollback.
   const toRestore: { entry: BackupEntry; bytes: Buffer; mode: number | undefined }[] = [];
   let alreadyRestored = 0;
   for (const entry of manifest.entries) {
+    // Preflight the TARGET before hashing or restoring it: it must be a regular file,
+    // never a symlink, exactly like the apply-side preflight.
+    if (!isRegularNonSymlink(entry.targetPath)) {
+      throw new TransactionError(
+        'conflict',
+        'A file in this transaction is missing or not a regular file. Refusing to roll back blindly.',
+      );
+    }
     if (!isRegularNonSymlink(entry.backupPath)) {
       throw new TransactionError('not-found', 'The backup copy is not a regular file. Nothing was changed.');
     }
@@ -327,8 +361,11 @@ export async function rollbackTransaction(
             'Restore manually from the backup if you are sure.',
         );
       }
-      atomicWrite(entry.targetPath, bytes.toString('utf8'), mode);
-      restored += 1;
+      atomicWrite(entry.targetPath, bytes.toString('utf8'), mode, () => {
+        // Recorded the moment the rename completes, before anything fallible.
+        restored += 1;
+        hooks?.afterReplace?.(entry.targetPath);
+      });
     }
   } catch (error) {
     if (error instanceof TransactionError && error.code === 'conflict') {
@@ -362,8 +399,9 @@ export function readManifest(backupRoot: string, id: string): BackupManifest {
 
 /**
  * Runtime manifest validation: schema, id, and every entry's shape, hash format, and
- * paths. Backup files must live beneath this backup directory — traversal and absolute
- * escapes are rejected — and nothing malformed is ever acted upon.
+ * paths. Backup files must really live beneath this backup directory — both the lexical
+ * check and a realpath check, so symlinked parent directories cannot escape the backup
+ * root — and nothing malformed is ever acted upon.
  */
 function loadManifest(manifestPath: string, id: string, backupDir: string): BackupManifest {
   const unreadable = new TransactionError('not-found', 'The backup manifest is not readable. Nothing was changed.');
@@ -380,6 +418,12 @@ function loadManifest(manifestPath: string, id: string, backupDir: string): Back
     throw unreadable;
   }
   const resolvedBackupDir = resolve(backupDir);
+  let realBackupDir: string;
+  try {
+    realBackupDir = realpathSync(resolvedBackupDir);
+  } catch {
+    throw unreadable;
+  }
   const entries: BackupEntry[] = [];
   for (const raw of parsed.entries) {
     if (!isPlainObject(raw)) {
@@ -399,7 +443,18 @@ function loadManifest(manifestPath: string, id: string, backupDir: string): Back
     }
     const resolvedBackupPath = resolve(raw.backupPath);
     if (resolvedBackupPath !== backupDir && !resolvedBackupPath.startsWith(`${resolvedBackupDir}${sep}`)) {
-      // Traversal or an absolute path outside this backup directory.
+      // Lexical traversal or an absolute path outside this backup directory.
+      throw unreadable;
+    }
+    // Realpath containment: a symlinked parent must not be able to move the backup file
+    // outside the backup directory even when the lexical path looks contained.
+    let realBackupPath: string;
+    try {
+      realBackupPath = realpathSync(resolvedBackupPath);
+    } catch {
+      throw unreadable;
+    }
+    if (realBackupPath !== realBackupDir && !realBackupPath.startsWith(`${realBackupDir}${sep}`)) {
       throw unreadable;
     }
     if (raw.mode !== undefined && (typeof raw.mode !== 'number' || !Number.isInteger(raw.mode) || raw.mode < 0 || raw.mode > 0o7777)) {
@@ -446,18 +501,28 @@ function writeExclusive(path: string, bytes: Buffer): void {
   }
 }
 
-/** Same-directory temporary file, atomic rename, and permission restoration where supported. */
-function atomicWrite(targetPath: string, text: string, mode: number | undefined): void {
+/**
+ * Same-directory temporary file, atomic rename. The original permission bits are applied
+ * to the TEMPORARY file before the rename (umask-proof), so there are no fallible
+ * operations after the target has changed. `onReplaced` fires immediately after the
+ * rename, BEFORE any other step, so the caller records the target as modified the moment
+ * it changes — a failure after that can never miss the bookkeeping.
+ */
+function atomicWrite(
+  targetPath: string,
+  text: string,
+  mode: number | undefined,
+  onReplaced?: () => void,
+): void {
   const directory = dirname(targetPath);
   const tempPath = join(directory, `.${basename(targetPath)}.sluice-tmp-${randomBytes(4).toString('hex')}`);
   try {
     writeFileSync(tempPath, text);
-    renameSync(tempPath, targetPath);
-    // The rename replaces the directory entry, so the original permission bits must be
-    // re-applied explicitly (umask may also have stripped them at temp creation).
     if (mode !== undefined && process.platform !== 'win32') {
-      chmodSync(targetPath, mode);
+      chmodSync(tempPath, mode);
     }
+    renameSync(tempPath, targetPath);
+    onReplaced?.();
   } catch (error) {
     try {
       rmSync(tempPath, { force: true });

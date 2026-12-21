@@ -54,10 +54,44 @@ under `dist/src/doctor`), and the packed-tarball global-prefix install smoke fro
 - Automatic-restoration failure (backup intact, restore write fails) reports honestly and
   points at the rollback command, but is not e2e-tested — inducing a mid-restore write
   failure portably proved too flaky to automate; the path is small and code-reviewed.
-- The `sluice.doctor/v1` report gained two additive config fields (`unwrapped`,
-  `problems`); consumers of the earlier unpublished draft must tolerate them.
+- The `sluice.doctor/v1` report gained additive fields (`unwrapped`, `problems` in
+  `config`; `cleanup` in `verification`); consumers of the earlier unpublished draft
+  must tolerate them.
 
 **Commit range for the scoped reviewer:** `b664a85..HEAD` on `activation-phase`.
+
+### Follow-up (2026-12-21): review blockers closed
+
+The scoped review of the remediation returned NO-MERGE with two targeted blockers and
+two small corrections; all four were closed in one focused pass:
+
+1. **Atomic replacement bookkeeping.** `atomicWrite` now applies the original
+   permission bits to the temporary file BEFORE the rename, so no fallible operation
+   remains after the target has changed; each target is recorded as modified the instant
+   its rename completes (before anything else can fail), restoring correct bookkeeping
+   for any future post-rename step. Regression: a fault injected after the second
+   target's rename still restores every file.
+2. **Doctor cleanup race and silent failure.** Cleanup is one shared, memoized promise:
+   every caller (success, failure, signal) awaits the same complete operation, so a
+   concurrent cleanup joins instead of returning early and removing the temporary
+   directory while children are active. Close and temp-removal failures are tracked and
+   surfaced as a sanitized outcome — a verification never reports success when cleanup
+   failed (`cleanup: 'failed'`, `failureCode: 'cleanup-failed'`, reported through the
+   same allowlisted report field). Regressions: concurrent-cleanup sharing and the
+   cleanup-failure outcome.
+3. **Rollback preflight.** Rollback now lstats the manifest file and every target
+   (regular, non-symlink) before hashing or restoring, and checks realpath containment
+   for the backup directory and each backup file, so symlinked parents cannot escape the
+   backup root. Regressions: missing/symlinked targets, symlinked manifest, symlinked
+   backup directory (POSIX-gated where creation needs privileges).
+4. **`--sluice-config` path resolution.** The path is resolved once; the absolute path
+   is validated AND written into the wrapper (so it works from any launch directory),
+   and the dry-run launcher summary masks it. Regressions: unit masking test and an e2e
+   test proving the applied config carries the absolute path with a masked summary.
+
+Final gate for this pass: `npm.cmd run typecheck` clean; `npm.cmd test` **246 passed,
+3 skipped**; `doctor --verify --json` PASS with `"cleanup":"ok"`; `npm.cmd pack --dry-run`
+exit 0. Nothing pushed, tagged or published.
 
 ---
 
