@@ -93,6 +93,19 @@ Final gate for this pass: `npm.cmd run typecheck` clean; `npm.cmd test` **246 pa
 3 skipped**; `doctor --verify --json` PASS with `"cleanup":"ok"`; `npm.cmd pack --dry-run`
 exit 0. Nothing pushed, tagged or published.
 
+### Follow-up 2 (2026-12-21): PR CI findings closed
+
+PR CI (the first run on Linux runners) caught two issues the Windows-local gate could
+not: the POSIX globally-installed `bin/sluice` symlink made the CLI's direct-run
+detection fail (argv[1] kept the symlink path while the module resolved to the real
+file), so `sluice --version` exited 0 with no output; and the Windows package smoke's
+hand-built cmd.exe quoting broke `npm pack`. Fixed by comparing real paths on both sides
+(with a lexical fallback and case-insensitive Windows comparison, extracted as
+`isSameEntryPath` with unit tests including a POSIX symlink case) and by spawning npm
+and the installed bins through the existing `cross-spawn` dependency, with captured
+stdout/stderr embedded in any pack/install assertion failure so CI annotations show the
+underlying error. Full suite: **248 passed, 3 skipped**.
+
 ---
 
 ## Phase: Activation and Efficacy Validation (2026-12-16)

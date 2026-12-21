@@ -1,5 +1,45 @@
-import { describe, expect, it } from 'vitest';
-import { UsageError, parseWrapArgs } from '../src/adapters/cli.js';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { UsageError, parseWrapArgs, isSameEntryPath } from '../src/adapters/cli.js';
+
+const tempDirs: string[] = [];
+afterAll(() => {
+  for (const dir of tempDirs) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('isSameEntryPath (direct-run detection)', () => {
+  it('treats a symlinked launcher and its real module file as the same entry', () => {
+    if (process.platform === 'win32') {
+      // Windows needs privileges to create symlinks; the realpath logic is exercised
+      // by the global-prefix package smoke there instead.
+      return;
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'direct-run-'));
+    tempDirs.push(dir);
+    const real = join(dir, 'real-cli.js');
+    writeFileSync(real, '', 'utf8');
+    const link = join(dir, 'bin', 'sluice');
+    symlinkSync(real, link);
+    // npm's POSIX global bin is exactly this shape: a symlink whose path differs
+    // lexically from the module's real path.
+    expect(isSameEntryPath(link, real)).toBe(true);
+    expect(isSameEntryPath(real, link)).toBe(true);
+    expect(isSameEntryPath(join(dir, 'other.js'), real)).toBe(false);
+  });
+
+  it('falls back to the lexical path when a real path cannot be resolved', () => {
+    const missing = join(tmpdir(), 'definitely-not-here-' + Date.now() + '.js');
+    // Neither side exists: the comparison still works on the resolved lexical paths.
+    expect(isSameEntryPath(missing, missing)).toBe(true);
+    expect(isSameEntryPath(missing, missing + '.other')).toBe(false);
+    // A missing candidate never equals an existing module path.
+    expect(isSameEntryPath(missing, import.meta.url.replace('file://', ''))).toBe(false);
+  });
+});
 
 describe('parseWrapArgs', () => {
   it('takes everything after -- as the command, options included', () => {

@@ -6,7 +6,7 @@
  * MCP client and an MCP server. Later days add interception of tool responses here.
  */
 import process from 'node:process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -564,9 +564,33 @@ function runInspect(argv: readonly string[]): number {
   return 0;
 }
 
+/**
+ * Direct-run detection. On POSIX, a globally installed `bin/sluice` is a symlink: Node
+ * resolves this module to its real target while `process.argv[1]` can retain the symlink
+ * path. Both sides are therefore compared by REAL path, falling back to the lexical
+ * resolved path only when a real path cannot be resolved. Windows compares
+ * case-insensitively (its paths are case-insensitive and the bin shim may spell the
+ * target differently); direct source runs keep working unchanged.
+ */
+export function isSameEntryPath(candidate: string, modulePath: string): boolean {
+  const realCandidate = realPathWithFallback(candidate);
+  const realModule = realPathWithFallback(modulePath);
+  return process.platform === 'win32'
+    ? realCandidate.toLowerCase() === realModule.toLowerCase()
+    : realCandidate === realModule;
+}
+
+function realPathWithFallback(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
 const isDirectRun =
   process.argv[1] !== undefined &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  isSameEntryPath(process.argv[1], fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   main(process.argv.slice(2))
