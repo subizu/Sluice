@@ -160,6 +160,59 @@ describe('doctor report', () => {
     );
   });
 
+  it('drops hostile extra fields and values from a nested config summary', () => {
+    const hostileConfig = {
+      ...input,
+      config: {
+        files: 1,
+        servers: 2,
+        wrapped: 1,
+        skipped: 1,
+        // Hostile extras on the nested object: none may reach the report.
+        secretEnv: 'sk-config-secret-555',
+        absolutePath: 'C:/Users/someone/.mcp.json',
+        nested: { deep: 'leak@example.test' },
+      },
+    } as ReportInput;
+    const report = buildDoctorReport(hostileConfig);
+    // Exactly the four allowlisted scalars, nothing else.
+    expect(report.config).toEqual({ files: 1, servers: 2, wrapped: 1, skipped: 1 });
+    const serialized = JSON.stringify(report);
+    expect(serialized).not.toContain('sk-config-secret-555');
+    expect(serialized).not.toContain('someone');
+    expect(serialized).not.toContain('leak@example.test');
+
+    // Hostile non-scalar or negative counts collapse to 0 instead of erroring or echoing.
+    const weirdCounts = {
+      ...input,
+      config: { files: -5, servers: 'many', wrapped: Number.NaN, skipped: { value: 3 } },
+    } as unknown as ReportInput;
+    expect(buildDoctorReport(weirdCounts).config).toEqual({ files: 0, servers: 0, wrapped: 0, skipped: 0 });
+
+    // Hostile failure codes and check statuses cannot smuggle arbitrary text.
+    const badCodes = {
+      ...input,
+      checks: [
+        { code: 'fts5', status: 'pass' },
+        { code: '/home/user/leak', status: 'pass' },
+        { code: 'fts5', status: 'catastrophe' as const },
+      ],
+      verification: {
+        ...input.verification!,
+        ok: false,
+        failureCode: 'x /home/user/leak',
+      },
+    } as unknown as ReportInput;
+    const badReport = buildDoctorReport(badCodes);
+    expect(badReport.checks.map((check) => [check.code, check.status])).toEqual([
+      ['fts5', 'pass'],
+      ['unknown', 'pass'],
+      ['fts5', 'info'],
+    ]);
+    expect(badReport.verification?.failureCode).toBe('unknown');
+    expect(JSON.stringify(badReport)).not.toContain('/home/user');
+  });
+
   it('round-trips every boolean and number through the allowlist', () => {
     const report = buildDoctorReport({
       ...input,

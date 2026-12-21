@@ -250,8 +250,8 @@ async function runInit(options: InitOptions): Promise<number> {
         writeOut(`  ${entry.server}: skipped (${SKIP_REASON_PHRASES[entry.reason ?? 'malformed-entry']})`);
       } else {
         writeOut(`  ${entry.server}: would run`);
-        writeOut(`    from: ${(entry.originalCommand ?? []).join(' ')}`);
-        writeOut(`    to:   ${(entry.wrappedCommand ?? []).join(' ')}`);
+        writeOut(`    from: ${entry.originalSummary ?? '(no command)'}`);
+        writeOut(`    to:   ${entry.wrappedSummary ?? ''}`);
       }
     }
     writeOut('');

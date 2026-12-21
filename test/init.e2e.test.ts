@@ -102,6 +102,41 @@ describe('sluice init on a generic .mcp.json', () => {
     expect(result.stdout + result.stderr).not.toContain('API_TOKEN');
   });
 
+  it('hides upstream argument values that look like secrets, in preview and apply output', async () => {
+    const config = `{
+  "mcpServers": {
+    "api": {
+      "command": "my-server",
+      "args": [
+        "--token", "sk-live-argv-secret-987654",
+        "--api-key=sk-inline-argv-secret-4321",
+        "Authorization: Bearer eyJargv.secret.token"
+      ]
+    }
+  }
+}`;
+    const root = makeRoot('.mcp.json', config);
+
+    const preview = await runInit(['--client', 'generic', '--config', '.mcp.json', '--server', 'api'], root);
+    expect(preview.code).toBe(0);
+    expect(preview.stdout).toContain('[upstream arguments hidden]');
+    expect(preview.stdout).toContain('@subizu/sluice');
+
+    const applied = await runInit(
+      ['--client', 'generic', '--config', '.mcp.json', '--server', 'api', '--apply', '--backup-dir', join(root, 'backups')],
+      root,
+    );
+    expect(applied.code).toBe(0);
+    // The secrets survive in the FILE (the proxy passes them through), but never in output.
+    const fileText = readFileSync(join(root, '.mcp.json'), 'utf8');
+    expect(fileText).toContain('sk-live-argv-secret-987654');
+    for (const secret of ['sk-live-argv-secret-987654', 'sk-inline-argv-secret-4321', 'eyJargv.secret.token']) {
+      expect(preview.stdout + preview.stderr).not.toContain(secret);
+      expect(applied.stdout + applied.stderr).not.toContain(secret);
+    }
+    expect(applied.stdout + applied.stderr).not.toContain('Authorization');
+  }, 60_000);
+
   it('applies with a backup, stays idempotent, and rolls back cleanly', async () => {
     const root = makeRoot('.mcp.json', GENERIC_CONFIG);
     const backupDir = join(root, 'backups');

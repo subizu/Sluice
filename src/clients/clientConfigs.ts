@@ -46,10 +46,14 @@ export interface ServerPlanEntry {
   readonly server: string;
   readonly action: 'wrap' | 'skip';
   readonly reason?: SkipReasonCode;
-  /** Original command tokens, sanitized for display. Present on wrap entries. */
-  readonly originalCommand?: readonly string[];
-  /** Proposed wrapped tokens. Present on wrap entries. */
-  readonly wrappedCommand?: readonly string[];
+  /**
+   * Sanitized display summary of the original command: the executable token only
+   * (home-masked), arguments hidden. Upstream argument values can carry secrets, so
+   * they are never carried in plan entries: this is the display surface.
+   */
+  readonly originalSummary?: string;
+  /** Sanitized wrapped-command summary; the upstream executable plus hidden arguments. */
+  readonly wrappedSummary?: string;
 }
 
 export interface ClientPlan {
@@ -128,8 +132,8 @@ export function planGenericMcp(
     entries.push({
       server: name,
       action: 'wrap',
-      originalCommand: planned.command.map((token) => displayPath(token)),
-      wrappedCommand: wrapped.map((token) => displayPath(token)),
+      originalSummary: displayCommand(planned.command),
+      wrappedSummary: summarizeWrapped(wrapped, planned.command),
     });
     const commandEdits = modify(updatedText, ['mcpServers', name, 'command'], wrapped[0]!, formatting);
     updatedText = applyEdits(updatedText, commandEdits);
@@ -205,8 +209,8 @@ export function planOpencode(
     entries.push({
       server: name,
       action: 'wrap',
-      originalCommand: planned.command.map((token) => displayPath(token)),
-      wrappedCommand: wrapped.map((token) => displayPath(token)),
+      originalSummary: displayCommand(planned.command),
+      wrappedSummary: summarizeWrapped(wrapped, planned.command),
     });
     const commandEdits = modify(updatedText, ['mcp', 'servers', name, 'command'], wrapped, formatting);
     updatedText = applyEdits(updatedText, commandEdits);
@@ -323,6 +327,26 @@ export function displayPath(path: string): string {
     return '~';
   }
   return path;
+}
+
+/**
+ * Sanitized display form of a command: the executable token only (home-masked).
+ * Upstream argument values can carry tokens, keys and headers, so they are never
+ * printed by default — the structure is shown as `[upstream arguments hidden]`.
+ */
+export function displayCommand(tokens: readonly string[]): string {
+  if (tokens.length === 0) {
+    return '(no command)';
+  }
+  const executable = displayPath(tokens[0]!);
+  return tokens.length > 1 ? `${executable} [upstream arguments hidden]` : executable;
+}
+
+/** Sanitized summary of a wrapped command: the Sluice launcher in full, the upstream executable with arguments hidden. */
+export function summarizeWrapped(wrapped: readonly string[], original: readonly string[]): string {
+  const separatorIndex = wrapped.lastIndexOf('--');
+  const launcher = separatorIndex >= 0 ? wrapped.slice(0, separatorIndex + 1).join(' ') : wrapped.join(' ');
+  return `${launcher} ${displayCommand(original)}`;
 }
 
 // ------------------------------------------------------------------ internals

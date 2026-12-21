@@ -76,21 +76,21 @@ export function buildDoctorReport(input: ReportInput): DoctorReport {
       ? null
       : {
           ok: input.verification.ok === true,
-          failureCode: input.verification.failureCode === null ? null : String(input.verification.failureCode),
+          failureCode: input.verification.failureCode === null ? null : safeToken(input.verification.failureCode),
           catalogDiffOnlySluiceTools: input.verification.flags?.catalogDiffOnlySluiceTools === true,
           echoUnchanged: input.verification.flags?.echoUnchanged === true,
           pagingComplete: input.verification.flags?.pagingComplete === true,
           searchMatched: input.verification.flags?.searchMatched === true,
           redactionOk: input.verification.flags?.redactionOk === true,
           metricsReconciled: input.verification.flags?.metricsReconciled === true,
-          directBytes: input.verification.numbers?.directBytes ?? 0,
-          initialProxiedBytes: input.verification.numbers?.initialProxiedBytes ?? 0,
-          savedBytes: input.verification.numbers?.savedBytes ?? 0,
+          directBytes: safeCount(input.verification.numbers?.directBytes),
+          initialProxiedBytes: safeCount(input.verification.numbers?.initialProxiedBytes),
+          savedBytes: safeCount(input.verification.numbers?.savedBytes),
           // Reported separately from delivered bytes: retrieval overhead is never hidden
           // inside savings, and no token-saving claim is made anywhere.
-          retrievedBytes: input.verification.numbers?.retrievedBytes ?? 0,
-          catalogOverheadBytes: input.verification.numbers?.catalogOverheadBytes ?? 0,
-          pagesFetched: input.verification.numbers?.pagesFetched ?? 0,
+          retrievedBytes: safeCount(input.verification.numbers?.retrievedBytes),
+          catalogOverheadBytes: safeCount(input.verification.numbers?.catalogOverheadBytes),
+          pagesFetched: safeCount(input.verification.numbers?.pagesFetched),
         };
   return {
     schema: DOCTOR_REPORT_SCHEMA,
@@ -98,13 +98,34 @@ export function buildDoctorReport(input: ReportInput): DoctorReport {
     versions: { node: process.version, sluice: String(input.sluiceVersion) },
     platform: { os: process.platform, arch: process.arch },
     checks: input.checks.map((check) => ({
-      code: String(check.code),
-      status: check.status,
+      code: safeToken(check.code),
+      status: check.status === 'pass' || check.status === 'fail' ? check.status : 'info',
     })),
-    config: input.config === null ? null : { ...input.config },
-    fixture: input.fixtureId === null ? null : { id: String(input.fixtureId) },
+    // Explicit scalar allowlist, never a spread of the input object: hostile extra
+    // properties or values on a nested config summary cannot reach the report.
+    config:
+      input.config === null
+        ? null
+        : {
+            files: safeCount(input.config.files),
+            servers: safeCount(input.config.servers),
+            wrapped: safeCount(input.config.wrapped),
+            skipped: safeCount(input.config.skipped),
+          },
+    fixture: input.fixtureId === null ? null : { id: safeToken(input.fixtureId) },
     verification,
   };
+}
+
+/** Only stable, short, path-free tokens may appear as codes and ids. */
+function safeToken(value: unknown): string {
+  const text = String(value ?? '');
+  return /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/.test(text) ? text : 'unknown';
+}
+
+/** Only finite non-negative integers pass; anything hostile collapses to 0. */
+function safeCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
 }
 
 /** Creates a new report file; an existing path is never silently overwritten. */

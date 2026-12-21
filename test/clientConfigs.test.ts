@@ -59,6 +59,26 @@ const OPENCODE_CONFIG = `{
 const WRAP_OPTIONS_NIX = { launcher: 'npx' as const, windows: false };
 const WRAP_OPTIONS_WIN = { launcher: 'npx' as const, windows: true };
 
+/** Upstream arguments that look like secrets: they must never appear in any display summary. */
+const ARGV_SECRETS = [
+  'sk-live-argv-secret-987654',
+  'sk-inline-argv-secret-4321',
+  'eyJargv.secret.token',
+] as const;
+
+const SECRET_ARGS_CONFIG = `{
+  "mcpServers": {
+    "tokenized": {
+      "command": "my-server",
+      "args": [
+        "--token", "${ARGV_SECRETS[0]}",
+        "--api-key=${ARGV_SECRETS[1]}",
+        "Authorization: Bearer ${ARGV_SECRETS[2]}"
+      ]
+    }
+  }
+}`;
+
 const tempDirs: string[] = [];
 afterAll(() => {
   for (const dir of tempDirs) {
@@ -174,6 +194,26 @@ describe('planGenericMcp', () => {
     const summary = JSON.stringify((plan as unknown as { entries: unknown[] }).entries);
     expect(summary).not.toContain('secret-value-should-never-print');
     expect(summary).not.toContain('FAKE_TOKEN');
+  });
+
+  it('never includes upstream argument secrets in display summaries', () => {
+    const plan = planGenericMcp(SECRET_ARGS_CONFIG, ['tokenized'], WRAP_OPTIONS_WIN);
+    expect(plan.ok).toBe(true);
+    const entries = (plan as unknown as {
+      entries: { originalSummary?: string; wrappedSummary?: string }[];
+    }).entries;
+    // Structure is shown: executable plus the Sluice launcher.
+    expect(entries[0]!.originalSummary).toBe('my-server [upstream arguments hidden]');
+    expect(entries[0]!.wrappedSummary).toContain('npx.cmd -y @subizu/sluice wrap --');
+    expect(entries[0]!.wrappedSummary).toContain('my-server [upstream arguments hidden]');
+    // Argument values — separate, inline, and header forms — never appear.
+    const summary = JSON.stringify(entries);
+    for (const secret of ARGV_SECRETS) {
+      expect(summary).not.toContain(secret);
+    }
+    expect(summary).not.toContain('Authorization');
+    expect(summary).not.toContain('--token');
+    expect(summary).not.toContain('--api-key');
   });
 });
 
