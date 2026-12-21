@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -9,12 +9,14 @@ import {
   newBackupId,
   readManifest,
   rollbackTransaction,
-  TransactionError,
 } from '../src/core/configTransactions.js';
 
 /**
  * Transactional backup/apply/rollback. Everything happens in throwaway temp
  * directories; the default home backup root is never touched by these tests.
+ *
+ * Drift races are injected deterministically through the `beforeWrite` hook, which runs
+ * immediately before each guarded replacement write.
  */
 
 const tempDirs: string[] = [];
@@ -36,14 +38,23 @@ function makeConfig(root: string, name = 'mcp.json', text = '{ "mcpServers": {} 
   return path;
 }
 
+/** Reads the single backup id present under the backup root, if any. */
+function onlyBackupId(backupRoot: string): string | undefined {
+  if (!existsSync(backupRoot)) {
+    return undefined;
+  }
+  const ids = readdirSync(backupRoot).filter((name) => name.startsWith('b-'));
+  return ids.length === 1 ? ids[0] : undefined;
+}
+
 describe('applyTransaction', () => {
-  it('backs up, writes atomically, and returns a rollback command', async () => {
+  it('backs up, writes atomically, and returns a rollback command that reproduces a custom --backup-dir', async () => {
     const { root, backupRoot } = makeTemp();
     const path = makeConfig(root, 'a.json', '{"v":1}');
-    const result = await applyTransaction([{ path, newText: '{"v":2}' }], backupRoot);
+    const result = await applyTransaction([{ path, newText: '{"v":2}', originalText: '{"v":1}' }], backupRoot);
 
     expect(result.id).toMatch(/^b-/);
-    expect(result.rollbackCommand).toBe(`sluice init --rollback ${result.id}`);
+    expect(result.rollbackCommand).toBe(`sluice init --rollback ${result.id} --backup-dir "${backupRoot}"`);
     expect(readFileSync(path, 'utf8')).toBe('{"v":2}');
     const manifest = readManifest(backupRoot, result.id);
     expect(manifest.schema).toBe('sluice.backup/1');
@@ -52,46 +63,95 @@ describe('applyTransaction', () => {
     expect(readFileSync(manifest.entries[0]!.backupPath, 'utf8')).toBe('{"v":1}');
   });
 
+  it('omits --backup-dir guidance when the default backup root is used', async () => {
+    // The suffix logic is anchored to defaultBackupRoot(); asserted here without
+    // touching the real home directory by pointing homedir() at an isolated fake home.
+    // (A custom root always reproduces itself — previous test; the default must not
+    // print the home path.)
+    const { root } = makeTemp();
+    const path = makeConfig(root, 'default-root-probe.json', '{"v":1}');
+    const fakeHome = join(root, 'fake-home');
+    mkdirSync(fakeHome, { recursive: true });
+    const previousHome = process.env.HOME;
+    const previousUserProfile = process.env.USERPROFILE;
+    // os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
+    process.env.HOME = fakeHome;
+    process.env.USERPROFILE = fakeHome;
+    try {
+      const fakeDefault = defaultBackupRoot();
+      expect(fakeDefault.startsWith(fakeHome)).toBe(true);
+      mkdirSync(fakeDefault, { recursive: true });
+      const result = await applyTransaction([{ path, newText: '{"v":2}', originalText: '{"v":1}' }], fakeDefault);
+      expect(result.rollbackCommand).toBe(`sluice init --rollback ${result.id}`);
+      expect(readFileSync(path, 'utf8')).toBe('{"v":2}');
+    } finally {
+      process.env.HOME = previousHome;
+      process.env.USERPROFILE = previousUserProfile;
+    }
+  });
+
   it('refuses missing files in preflight, and symlinks where the platform allows creating them', async () => {
     const { root, backupRoot } = makeTemp();
-    await expect(applyTransaction([{ path: join(root, 'missing.json'), newText: '{}' }], backupRoot)).rejects.toMatchObject({
-      code: 'preflight',
-    });
+    await expect(
+      applyTransaction([{ path: join(root, 'missing.json'), newText: '{}', originalText: '{}' }], backupRoot),
+    ).rejects.toMatchObject({ code: 'preflight' });
     if (process.platform !== 'win32') {
       const real = makeConfig(root, 'real.json');
       const link = join(root, 'link.json');
       symlinkSync(real, link);
-      await expect(applyTransaction([{ path: link, newText: '{}' }], backupRoot)).rejects.toMatchObject({
-        code: 'preflight',
-      });
+      await expect(
+        applyTransaction([{ path: link, newText: '{}', originalText: '{}' }], backupRoot),
+      ).rejects.toMatchObject({ code: 'preflight' });
     }
   });
 
-  it('detects external drift between read and write', async () => {
+  it('refuses plan-time drift: a file that changed since the dry run is never written, and no backup is created', async () => {
     const { root, backupRoot } = makeTemp();
     const path = makeConfig(root, 'drift.json', '{"v":1}');
-    const first = await applyTransaction([{ path, newText: '{"v":2}' }], backupRoot);
-    // Now the file matches the planned-after state of a SECOND transaction whose
-    // original hash was captured earlier — simulate by mutating behind its back:
-    writeFileSync(path, '{"v":3}', 'utf8');
-    const staleOriginal = readManifest(backupRoot, first.id).entries[0]!;
-    // A new apply against the changed file works from the CURRENT bytes; drift only
-    // fires when the file changes between plan and write, which needs a race. Prove
-    // the guard instead: hash recorded for the first apply no longer matches.
-    const current = readFileSync(path, 'utf8');
-    expect(current).not.toBe('{"v":1}');
-    expect(staleOriginal.originalHash.length).toBe(64);
+    await expect(
+      applyTransaction([{ path, newText: '{"v":2}', originalText: '{"v":0}' }], backupRoot),
+    ).rejects.toMatchObject({ code: 'drift' });
+    // Nothing was written and nothing was backed up.
+    expect(readFileSync(path, 'utf8')).toBe('{"v":1}');
+    expect(onlyBackupId(backupRoot)).toBeUndefined();
   });
 
-  it('restores every already-modified file when a later target fails', async () => {
+  it('detects apply-time drift injected immediately before a write, and restores the files it already changed', async () => {
+    const { root, backupRoot } = makeTemp();
+    const first = makeConfig(root, 'first.json', '{"a":1}');
+    const second = makeConfig(root, 'second.json', '{"b":1}');
+    // Drift the second target right before its guarded write; the first is already written.
+    await expect(
+      applyTransaction(
+        [
+          { path: first, newText: '{"a":2}', originalText: '{"a":1}' },
+          { path: second, newText: '{"b":2}', originalText: '{"b":1}' },
+        ],
+        backupRoot,
+        {
+          beforeWrite: (targetPath) => {
+            if (targetPath === second) {
+              writeFileSync(second, '{"b":"externally-changed"}', 'utf8');
+            }
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'drift' });
+    // The already-written first file was restored to its original bytes.
+    expect(readFileSync(first, 'utf8')).toBe('{"a":1}');
+    // The externally changed second file was never touched by Sluice.
+    expect(readFileSync(second, 'utf8')).toBe('{"b":"externally-changed"}');
+  });
+
+  it('restores every already-modified file when a later target fails preflight', async () => {
     const { root, backupRoot } = makeTemp();
     const good = makeConfig(root, 'good.json', '{"g":1}');
     const missing = join(root, 'not-there.json');
     await expect(
       applyTransaction(
         [
-          { path: good, newText: '{"g":2}' },
-          { path: missing, newText: '{}' },
+          { path: good, newText: '{"g":2}', originalText: '{"g":1}' },
+          { path: missing, newText: '{}', originalText: '{}' },
         ],
         backupRoot,
       ),
@@ -99,13 +159,26 @@ describe('applyTransaction', () => {
     // Preflight happens before any write: the good file is untouched.
     expect(readFileSync(good, 'utf8')).toBe('{"g":1}');
   });
+
+  it('preserves original file permissions across an apply (POSIX)', async () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const { root, backupRoot } = makeTemp();
+    const path = makeConfig(root, 'private.json', '{"secret":1}');
+    chmodSync(path, 0o600);
+    await applyTransaction([{ path, newText: '{"secret":2}', originalText: '{"secret":1}' }], backupRoot);
+    const { mode } = (await import('node:fs')).lstatSync(path);
+    expect(mode & 0o777).toBe(0o600);
+    expect(readFileSync(path, 'utf8')).toBe('{"secret":2}');
+  });
 });
 
 describe('rollbackTransaction', () => {
   it('restores the original bytes and reports both states', async () => {
     const { root, backupRoot } = makeTemp();
     const path = makeConfig(root, 'r.json', 'original');
-    const { id } = await applyTransaction([{ path, newText: 'wrapped' }], backupRoot);
+    const { id } = await applyTransaction([{ path, newText: 'wrapped', originalText: 'original' }], backupRoot);
 
     const result = await rollbackTransaction(id, backupRoot);
     expect(result.restored).toBe(1);
@@ -122,7 +195,7 @@ describe('rollbackTransaction', () => {
   it('refuses to overwrite user edits made after apply', async () => {
     const { root, backupRoot } = makeTemp();
     const path = makeConfig(root, 'edited.json', 'original');
-    const { id } = await applyTransaction([{ path, newText: 'wrapped' }], backupRoot);
+    const { id } = await applyTransaction([{ path, newText: 'wrapped', originalText: 'original' }], backupRoot);
     writeFileSync(path, 'user-edited', 'utf8');
 
     await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'conflict' });
@@ -130,15 +203,46 @@ describe('rollbackTransaction', () => {
     expect(readFileSync(path, 'utf8')).toBe('user-edited');
   });
 
+  it('refuses rollback-time drift injected immediately before the restore write', async () => {
+    const { root, backupRoot } = makeTemp();
+    const path = makeConfig(root, 'racy.json', 'original');
+    const { id } = await applyTransaction([{ path, newText: 'wrapped', originalText: 'original' }], backupRoot);
+
+    await expect(
+      rollbackTransaction(id, backupRoot, {
+        beforeWrite: () => {
+          // The file drifts between classification and the guarded restore write.
+          writeFileSync(path, 'externally-edited-mid-rollback', 'utf8');
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    // The external edit survives; Sluice never overwrote it.
+    expect(readFileSync(path, 'utf8')).toBe('externally-edited-mid-rollback');
+  });
+
   it('supports crash recovery: a half-applied file is still restorable', async () => {
     const { root, backupRoot } = makeTemp();
     const path = makeConfig(root, 'crash.json', 'original');
-    const { id } = await applyTransaction([{ path, newText: 'wrapped' }], backupRoot);
+    const { id } = await applyTransaction([{ path, newText: 'wrapped', originalText: 'original' }], backupRoot);
     // Simulate a crash AFTER apply but with the file left at some other state:
     // rollback must classify by hash, not assume.
     writeFileSync(path, 'wrapped', 'utf8');
     const result = await rollbackTransaction(id, backupRoot);
     expect(result.restored).toBe(1);
+    expect(readFileSync(path, 'utf8')).toBe('original');
+  });
+
+  it('preserves original file permissions across a rollback (POSIX)', async () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const { root, backupRoot } = makeTemp();
+    const path = makeConfig(root, 'private-r.json', 'original');
+    chmodSync(path, 0o600);
+    const { id } = await applyTransaction([{ path, newText: 'wrapped', originalText: 'original' }], backupRoot);
+    await rollbackTransaction(id, backupRoot);
+    const { mode } = (await import('node:fs')).lstatSync(path);
+    expect(mode & 0o777).toBe(0o600);
     expect(readFileSync(path, 'utf8')).toBe('original');
   });
 
@@ -150,6 +254,77 @@ describe('rollbackTransaction', () => {
     await expect(rollbackTransaction('does-not-exist', backupRoot)).rejects.toMatchObject({ code: 'not-found' });
     expect(isValidBackupId(newBackupId())).toBe(true);
     expect(isValidBackupId('../bad')).toBe(false);
+  });
+});
+
+describe('manifest validation at rollback time', () => {
+  /** Creates a real transaction backup, then hands back its manifest path for tampering. */
+  async function makeTamperable(): Promise<{ root: string; backupRoot: string; id: string; manifestPath: string; target: string }> {
+    const { root, backupRoot } = makeTemp();
+    const target = makeConfig(root, 't.json', 'original');
+    const { id } = await applyTransaction([{ path: target, newText: 'wrapped', originalText: 'original' }], backupRoot);
+    return { root, backupRoot, id, manifestPath: join(backupRoot, id, 'manifest.json'), target };
+  }
+
+  it('rejects a corrupt manifest (not valid JSON)', async () => {
+    const { backupRoot, id, manifestPath, target } = await makeTamperable();
+    writeFileSync(manifestPath, '{{{ not json', 'utf8');
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
+    expect(readFileSync(target, 'utf8')).toBe('wrapped');
+  });
+
+  it('rejects a manifest whose id does not match the requested backup', async () => {
+    const { backupRoot, id, manifestPath } = await makeTamperable();
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { id: string };
+    manifest.id = 'b-someone-else';
+    writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('rejects a manifest entry whose backup path escapes the backup directory', async () => {
+    const { root, backupRoot, id, manifestPath } = await makeTamperable();
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { entries: { backupPath: string }[] };
+    manifest.entries[0]!.backupPath = join(root, 'escape-outside-backup.json');
+    writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
+
+    // Traversal form, same refusal.
+    manifest.entries[0]!.backupPath = '../../escape.txt';
+    writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('rejects malformed hashes, non-absolute target paths, and wrong schemas', async () => {
+    const { backupRoot, id, manifestPath } = await makeTamperable();
+    const original = readFileSync(manifestPath, 'utf8');
+
+    const badHash = JSON.parse(original) as { entries: { originalHash: string }[] };
+    badHash.entries[0]!.originalHash = 'not-a-hash';
+    writeFileSync(manifestPath, JSON.stringify(badHash), 'utf8');
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
+
+    const relativeTarget = JSON.parse(original) as { entries: { targetPath: string }[] };
+    relativeTarget.entries[0]!.targetPath = 'relative/target.json';
+    writeFileSync(manifestPath, JSON.stringify(relativeTarget), 'utf8');
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
+
+    const wrongSchema = JSON.parse(original) as { schema: string };
+    wrongSchema.schema = 'sluice.backup/2';
+    writeFileSync(manifestPath, JSON.stringify(wrongSchema), 'utf8');
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('rejects a backup copy that is a symlink (POSIX)', async () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const { root, backupRoot, id, manifestPath } = await makeTamperable();
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { entries: { backupPath: string }[] };
+    const decoy = join(root, 'decoy.json');
+    writeFileSync(decoy, 'original', 'utf8');
+    rmSync(manifest.entries[0]!.backupPath);
+    symlinkSync(decoy, manifest.entries[0]!.backupPath);
+    await expect(rollbackTransaction(id, backupRoot)).rejects.toMatchObject({ code: 'not-found' });
   });
 });
 

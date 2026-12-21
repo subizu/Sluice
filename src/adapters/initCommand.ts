@@ -265,7 +265,10 @@ async function runInit(options: InitOptions): Promise<number> {
     return 0;
   }
 
-  const result = await applyTransaction([{ path: configPath, newText: plan.updatedText }], backupRoot);
+  const result = await applyTransaction(
+    [{ path: configPath, newText: plan.updatedText, originalText: plan.originalText }],
+    backupRoot,
+  );
   writeOut(`Applied to ${displayPath(configPath)}.`);
   writeOut(`Backup created: ${result.id}`);
   writeOut(`Roll back any time with: ${result.rollbackCommand}`);
