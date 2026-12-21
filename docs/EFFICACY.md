@@ -1,5 +1,9 @@
 # Efficacy Protocol
 
+> First recorded run: [eval/EFFICACY-RESULTS-2026-12-21.md](../eval/EFFICACY-RESULTS-2026-12-21.md) —
+> the hypothesis survived to the next evaluation, measured against native harness
+> handling, with the limits of that run recorded inside.
+
 A small, manual, model-in-the-loop evaluation. This is not a benchmark platform: it is a
 script a maintainer runs by hand, with the same model and the same tasks across three
 conditions, and records in the results template.

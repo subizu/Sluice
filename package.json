@@ -1,6 +1,6 @@
 {
   "name": "@subizu/sluice",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Drop-in MCP proxy that shapes, redacts and pages oversized tool responses before they reach the model.",
   "type": "module",
   "license": "MIT",
