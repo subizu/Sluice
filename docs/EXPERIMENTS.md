@@ -5,6 +5,62 @@ unproven. Each phase records its baseline, its evidence, and the open questions 
 
 ---
 
+## Phase: Lean Remediation of Review Blockers (2026-12-21)
+
+Follow-up to the activation phase, closing the independent review's merge blockers on
+the `activation-phase` branch in one pass (checklist:
+`sluice-activation-lean-fix-checklist.md`). Scope held to the seven blocker groups; no
+features added, nothing pushed, tagged or published.
+
+### Result
+
+**Blocker → fix → commit:**
+
+| Blocker | Fix | Commit |
+|---|---|---|
+| 1. Secret disclosure | Sanitized init summaries (`[upstream arguments hidden]`), sanitized config-load errors, explicit scalar allowlist in doctor reports | `4e7da4c` |
+| 2. Transaction drift / rollback safety | Plan-time byte anchoring, pre-write hash rechecks (apply and rollback), runtime manifest validation (traversal/symlink/shape), honest partial-failure reporting, permission preservation, custom `--backup-dir` in rollback guidance | `ecf0577` |
+| 3. Doctor cleanup / truthful status | Centralized idempotent bounded cleanup (success/failure/timeout/SIGINT/SIGTERM), truthful wrapped/unwrapped/skipped/problem counts, static failures included in the exit code | `ee47698` |
+| 4. JSONC compatibility | Trailing commas accepted, UTF-8 BOM split and restored exactly, byte-shape preservation | `c83a199` |
+| 5. Wrapper idempotence / empty inputs / omitted server | Region-before-`--` detection (documented dev form, versioned npx, global), empty-token rejection, apply requires `--server`, dry-run previews all entries (previously a silent no-op) | `69993b3` |
+| 6. Deterministic Linux CI | Platform-aware launcher expectations, portable npm invocation, real isolated global-prefix bin smoke | `ed728c3` |
+| 7. Bundled correctness / docs | Complete catalog and echo comparison, expected search page, structured-metadata-only spills, applied-config execution proof, DOGFOOD_GUIDE V2 syntax, network-claim correction | `eead908` |
+
+**Regression tests added:** argv-secret disclosure (separate/inline/header forms, preview
+and apply), hostile nested report input; plan-time and apply-time drift, rollback-time
+drift (all through the injectable `beforeWrite` hook), manifest corruption/traversal/
+id-mismatch/symlink, partial-apply recovery, POSIX `0600` preservation; induced connect
+timeout proving the hung child is killed and the temp database removed, malformed
+discovered config, truthful counts, combined static+verify exit; BOM+CRLF+comments and
+trailing-comma+no-final-newline; documented dev-CLI and versioned-npx wrapper forms, empty
+tokens, omitted-server behavior; platform-aware launcher assertions and the isolated
+global-prefix bin smoke; end-to-end execution of one applied generic and one applied
+OpenCode configuration.
+
+**Commands run (Windows, one final gate after focused per-group runs):**
+`npm.cmd run typecheck` (clean), `npm.cmd test` — full suite: **238 passed, 3 skipped**
+(the usual POSIX-signal and network-dogfood gates), `node dist/src/adapters/cli.js
+doctor --verify --json` (PASS, exit 0), `npm.cmd pack --dry-run` (exit 0, fixture ships
+under `dist/src/doctor`), and the packed-tarball global-prefix install smoke from
+`test/packageSmoke.e2e.test.ts` (part of the suite run).
+
+**Remaining risks requiring human judgment:**
+
+- Linux/Ubuntu and Docker CI evidence comes from the PR (the branch is unpushed per the
+  no-push instruction); the portable npm and bin paths are written for both platforms but
+  executed here only on Windows.
+- SIGINT/SIGTERM cleanup wiring is exercised by design review and the bounded-cleanup
+  unit path, not by local kill tests (the existing POSIX-gated signal suites stay in CI).
+- Automatic-restoration failure (backup intact, restore write fails) reports honestly and
+  points at the rollback command, but is not e2e-tested — inducing a mid-restore write
+  failure portably proved too flaky to automate; the path is small and code-reviewed.
+- The `sluice.doctor/v1` report gained two additive config fields (`unwrapped`,
+  `problems`); consumers of the earlier unpublished draft must tolerate them.
+
+**Commit range for the scoped reviewer:** `b664a85..HEAD` on `activation-phase`.
+
+---
+
 ## Phase: Activation and Efficacy Validation (2026-12-16)
 
 ### Baseline

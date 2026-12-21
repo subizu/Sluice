@@ -201,7 +201,7 @@ Both changes come from real usage: the launch-week dogfood and the dev.to discus
   delivery and storage, and exact byte accounting reconciled against the proxy's own
   metrics. The optional `sluice.doctor/v1` report is allowlisted and shareable
   voluntarily; nothing is uploaded.
-- 213 automated tests (210 pass; the usual 3 gated/POSIX skips). The packed tarball is
+- 241 automated tests (238 pass locally; the usual 3 gated/POSIX skips). The packed tarball is
   smoke-tested by installing it into an isolated directory and running the same
   verification from the installed tree.
 

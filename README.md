@@ -41,7 +41,9 @@ sluice doctor --verify --json                          # 4. prove it works with 
 sluice init --rollback <backup-id-from-step-3>          # 5. undo everything, any time
 ```
 
-`init` never mutates without `--apply` and an explicit `--config` path; the dry run shows
+`init` never mutates without `--apply`, an explicit `--config` path, and at least one
+`--server` selection (apply never wraps every entry implicitly; the dry run previews all
+of them). The dry run shows
 exactly what would change and prints no configuration contents. Supported clients: generic
 `.mcp.json` (`mcpServers`) and OpenCode V2 (`mcp.servers`, type `local`, command array) in
 `opencode.json` or `opencode.jsonc`. VS Code's `servers` shape and the older OpenCode shape

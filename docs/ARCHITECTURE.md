@@ -94,12 +94,17 @@ scan of your machine:
   OpenCode `mcp.<name>` shape, remote entries, and anything malformed. Ambiguity is an
   error with guidance, never a guess.
 - **Never without permission:** the default is a dry run that changes nothing. `--apply`
-  requires an explicit `--config` path, creates a backup **before** touching the file,
-  and prints the rollback command. Rollback refuses to overwrite edits you made after the
+  requires an explicit `--config` path and at least one `--server` selection (it never
+  wraps every entry implicitly), creates a backup **before** touching the file, and
+  prints the rollback command. The apply is anchored to the exact bytes the dry run
+  saw: a file that changed in between is refused, and every write rechecks the file's
+  hash immediately beforehand. Rollback refuses to overwrite edits you made after the
   apply; a crashed apply is recoverable from the backup manifest.
 - **Secrets stay in the file, never on screen:** environment entries are preserved in
   place (the proxy passes them through), never copied into CLI arguments, and never
-  printed in any summary, backup notice, or report. Backups live under
+  printed in any summary, backup notice, or report — upstream *argument* values are
+  hidden too (`[upstream arguments hidden]`), since tokens and headers ride in args as
+  easily as in env. Backups live under
   `<home>/.sluice/backups` with restrictive permissions where the platform honors them.
 
 ## What the doctor proves, and what it does not
