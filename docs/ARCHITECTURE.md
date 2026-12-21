@@ -1,8 +1,8 @@
 # Sluice in Plain Language
 
 For readers who do not need the code, only the product: what it is, how it works, where data
-lives, and what the limits are. The technical counterpart lives in the code comments and
-`AGENTS.md`; progress and open decisions live in the [roadmap](ROADMAP.md).
+lives, and what the limits are. The technical counterpart lives in the code comments;
+progress and open decisions live in the [roadmap](ROADMAP.md).
 
 ## The problem being solved
 
@@ -60,7 +60,7 @@ Against the official `@modelcontextprotocol/server-everything` server (2026-12-1
 
 ## Where data lives
 
-- **Code:** this repository (`C:\Repos\Sluice`).
+- **Code:** this repository.
 - **The warehouse:** one small SQLite database at `C:\Users\<you>\.sluice\spills.db`
   (movable with `--db`). Stored text is already masked. Entries expire after 24 hours.
 - **Nothing leaves the machine.** No account, no cloud, no AI calls for detection.
@@ -122,7 +122,7 @@ measurement, not a claim about usefulness. That question is tested by the manual
 protocol in [EFFICACY.md](EFFICACY.md) with model-in-the-loop tasks that have known
 answers.
 
-## Rules we hold ourselves to
+## Engineering rules
 
 - **Mask before storing.** The warehouse only ever contains masked text; tests prove it.
 - **Never make things worse.** If the warehouse cannot open, Sluice logs one line and becomes
@@ -136,6 +136,6 @@ answers.
   untouched (planned later).
 - Detection of "shapeless" secrets (random tokens with no recognizable prefix) is deliberately
   conservative: UUIDs, hashes and identifiers stay visible because the model usually needs
-  them. See "Entropy threshold" in the roadmap's open points.
-- The demand for this product has not yet been validated with real users; that is the point
-  of the launch (Day 7 of the plan in the [roadmap](ROADMAP.md)).
+  them. See the "Entropy threshold" design note in the [roadmap](ROADMAP.md).
+- The demand for this product has not yet been validated with real users; measuring real
+  usage and task outcomes is the current focus of the [roadmap](ROADMAP.md).

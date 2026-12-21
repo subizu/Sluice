@@ -8,8 +8,7 @@ unproven. Each phase records its baseline, its evidence, and the open questions 
 ## Phase: Lean Remediation of Review Blockers (2026-12-21)
 
 Follow-up to the activation phase, closing the independent review's merge blockers on
-the `activation-phase` branch in one pass (checklist:
-`sluice-activation-lean-fix-checklist.md`). Scope held to the seven blocker groups; no
+the `activation-phase` branch in one pass. Scope held to the seven blocker groups; no
 features added, nothing pushed, tagged or published.
 
 ### Result

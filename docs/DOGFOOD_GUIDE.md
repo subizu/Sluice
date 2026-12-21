@@ -16,7 +16,7 @@ check of the product — and it produces exactly the feedback the roadmap is wai
    npm.cmd test
    ```
 
-3. Wait about half a minute. You want to see `Tests 152 passed` (the line also says
+3. Wait a minute or two. You want to see `Tests 248 passed` (the line also says
    `3 skipped` — that is expected and healthy).
 
 If anything else appears, stop here and open a GitHub issue with the output.
@@ -150,9 +150,10 @@ instead of any editor file. The required format is the **`mcpServers`** one (not
 
 Save, then restart the whole application so it re-reads the file.
 
-## Troubleshooting: real issues we hit (with their fixes)
+## Troubleshooting: real client-side issues (with their fixes)
 
-All of these were client-side, before Sluice even launched. Each one was fixed and verified.
+All of these are client-side issues that appear before Sluice is even started. Each one has
+a verified fix.
 
 1. **"Cannot start an MCP server before the session runtime has been created. Send a message
    first."** — The server was registered as session-scoped. Fix: open the chat, switch to
@@ -203,9 +204,9 @@ Ask your assistant, in plain words:
    spill id, instead of dumping the whole listing.
 
    > Never ask a chat agent to *type* bulk text (for example "echo this 30,000-character
-   > message"). The model has to generate every character itself, and on 2026-12-14 this
-   > stalled an agent for 25 minutes — the call never even reached Sluice (verified from the
-   > store: no new responses arrived). Bulk must come from the tool, not the model.
+   > message"). The model has to generate every character itself, which can stall the
+   > session for many minutes — and the call never even reaches Sluice, so nothing is
+   > shaped or stored. Bulk must come from the tool, not the model.
 
 3. **Fetch it back:** "Use sluice_fetch_page to read page 2 of that spill."
    Expected: a readable chunk of the original long message, ending with a marker like
@@ -291,7 +292,8 @@ Any of the following, in your own words — it all helps:
 - From Step 4 (if you did it): whether anything sensitive-looking you know is in those files
   showed up masked, and whether anything that *should* have been masked was still visible.
 
-That last point feeds directly into the "entropy threshold" decision in the roadmap.
+That last point feeds directly into the entropy threshold design note in
+[the roadmap](ROADMAP.md).
 
 A reminder on what the numbers mean: byte counts (in `stats`, `doctor`, or the README)
 measure what entered the context window. They are not, by themselves, proof that tasks go

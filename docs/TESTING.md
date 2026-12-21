@@ -10,7 +10,7 @@ result matches the promise. Example promise: "a tool answer larger than 8 KB is 
 delivered to the model." The test produces a 20 KB answer, checks what came out, and fails
 loudly if the full answer went through.
 
-The suite currently holds **152 proofs**. They run in about half a minute.
+The suite currently holds **248 proofs**. They run in a minute or two.
 
 ## The one command you need
 
@@ -20,12 +20,13 @@ In `C:\Repos\Sluice`, in PowerShell:
 npm.cmd test
 ```
 
-- **Green:** `Tests 152 passed` (or similar). The product keeps all its promises. This is the
+- **Green:** `Tests 248 passed` (or similar). The product keeps all its promises. This is the
   acceptance gate before any release.
 - **Red:** any `×` line names a broken promise. You do not need to fix anything — copy the
   output and hand it to whoever (or whatever agent) is working on the code.
 
-`npm.cmd` (with `.cmd`) is required on this machine; plain `npm` is blocked by PowerShell.
+`npm.cmd` (with `.cmd`) is required on Windows; plain `npm` is blocked by the default
+PowerShell execution policy.
 
 ## Three depths of testing
 
@@ -58,11 +59,9 @@ npm.cmd test
 | `doctor.e2e.test.ts` | The real `sluice doctor --verify --json` against the built CLI: catalog difference, control echo, paging, search, redaction, exact byte accounting, report file creation and overwrite refusal. |
 | `packageSmoke.e2e.test.ts` | The npm tarball itself: packs, installs it into isolated temporary directories (once as a plain dependency, once globally with an isolated `--prefix`), and runs `--version` and the full doctor verification through the installed tree and the installed `sluice` bin. The dependency install uses the npm registry; the commands stay deterministic. |
 | `framing.e2e.test.ts` | Hostile conditions with raw bytes: cut messages, garbage, blank lines, a one-megabyte answer, hard-kill of the proxy — no orphaned tool server left behind. Every proxy in this suite runs on a suite-owned temporary database, never the default home store. |
-| `proxy.e2e.test.ts` | The whole chain with the mock tool: injection of the two tools, spill and exact reconstruction, search, thresholds, clean shutdown. |
-| `framing.e2e.test.ts` | Hostile conditions with raw bytes: cut messages, garbage, blank lines, a one-megabyte answer, hard-kill of the proxy — no orphaned tool server left behind. |
 | `dogfood.e2e.test.ts` | Same, but against the official third-party `everything` server over npx. Opt-in only (`SLUICE_DOGFOOD=1`) because it downloads from the internet. |
 
-Three tests are *intentionally skipped* on this Windows machine: two check signal handling
+Three tests are *intentionally skipped* on Windows: two check signal handling
 (SIGINT/SIGTERM) that only exists as real events on Linux/macOS — the cloud CI runs them —
 and the dogfood one, gated as described above. The final line of a healthy full run
 therefore reads a `passed | 3 skipped` count, and that is the expected state.
@@ -94,7 +93,7 @@ CI, because its purpose is judgment, not regression.
 
 ## Seeing it with your own eyes (no tests)
 
-Paste the `.mcp.json` snippet from the README's *Dogfooding* section into VS Code or Cline,
+Paste the `.mcp.json` snippet from the README's *Install* section into VS Code or Cline,
 ask your assistant to call the `echo` tool with a long message, and watch the short
 `[sluice]` note arrive. Then run:
 

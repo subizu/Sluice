@@ -23,7 +23,7 @@ On top of 0.2.0 (per-tool redaction toggle, leaner tool injection):
   the results file — byte reduction remains a separate measurement from task
   outcomes, and neither number is proof of product-market fit.
 
-### Known issues (maintainer notes)
+### Known issues
 
 - One intermittent test-suite flake observed during release staging: 2 tests
   failed once in seven suite runs (under back-to-back load), unreproduced in

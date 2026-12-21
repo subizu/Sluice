@@ -1,7 +1,7 @@
 {
   "name": "@subizu/sluice",
   "version": "0.3.0",
-  "description": "Drop-in MCP proxy that shapes, redacts and pages oversized tool responses before they reach the model.",
+  "description": "Drop-in MCP proxy that trims oversized tool responses, masks secrets and PII, and cuts context-window and token consumption. Local-only, no account, no telemetry.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -16,12 +16,19 @@
     "mcp",
     "model-context-protocol",
     "mcp-proxy",
+    "mcp-client",
     "context-window",
+    "context-management",
+    "token",
+    "tokens",
     "redaction",
     "pii",
     "secrets",
+    "llm",
+    "ai-agents",
     "sqlite",
     "proxy",
+    "gateway",
     "cli"
   ],
   "bin": {
