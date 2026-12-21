@@ -6,15 +6,24 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { parse as parseJsonc } from 'jsonc-parser';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { FIXTURE_ECHO_TEXT, FIXTURE_TOOL_ECHO, FIXTURE_TOOL_NOISY } from '../src/doctor/fixturePayload.js';
 
 /**
  * Process-level `sluice init` tests: preview, apply, idempotence, rollback, edit
  * conflict, comment preservation, and secret non-disclosure. All configuration lives
  * in throwaway temp directories with an isolated --backup-dir; the default home backup
  * root is never touched.
+ *
+ * The last describe proves applied configurations actually EXECUTE: the exact token
+ * sequence init writes, with the npx launcher swapped for the permanent development CLI
+ * (no network) and the packaged synthetic fixture as upstream, runs as a real
+ * client -> proxy -> server chain.
  */
 
 const CLI = fileURLToPath(new URL('../dist/src/adapters/cli.js', import.meta.url));
+const FIXTURE_SERVER = fileURLToPath(new URL('../dist/src/doctor/fixtureServer.js', import.meta.url));
 /** The launcher init writes depends on the platform; both spellings are correct where they run. */
 const NPM_LAUNCHER = process.platform === 'win32' ? 'npx.cmd' : 'npx';
 
@@ -274,6 +283,115 @@ describe('sluice init on an OpenCode V2 config', () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('blank: skipped (no local command to wrap)');
     expect(result.stdout).toContain('blank-arg: skipped (arguments are not an array of strings)');
+  });
+});
+
+describe('applied configurations execute (development CLI injected, synthetic upstream)', () => {
+  /**
+   * Builds an executable command from the tokens init wrote: the launcher prefix (up to
+   * and excluding `wrap`) is replaced by the permanent development CLI, an isolated
+   * `--db` is injected after `wrap`, and everything from `--` onward — the upstream
+   * command init preserved — is kept exactly.
+   */
+  function devCliCommand(tokens: readonly string[], dbPath: string): string[] {
+    const wrapIndex = tokens.indexOf('wrap');
+    const separatorIndex = tokens.lastIndexOf('--');
+    if (wrapIndex < 1 || separatorIndex <= wrapIndex) {
+      throw new Error(`not a wrapped command: ${tokens.join(' ')}`);
+    }
+    return [
+      process.execPath,
+      CLI,
+      'wrap',
+      '--db',
+      dbPath,
+      ...tokens.slice(wrapIndex + 1, separatorIndex),
+      '--',
+      ...tokens.slice(separatorIndex + 1),
+    ];
+  }
+
+  async function proveChain(command: readonly string[], dbPath: string): Promise<void> {
+    const client = new Client({ name: 'init-e2e', version: '0' });
+    const transport = new StdioClientTransport({ command: command[0]!, args: command.slice(1), stderr: 'pipe' });
+    (transport.stderr as NodeJS.ReadableStream | undefined | null)?.resume();
+    try {
+      await client.connect(transport);
+      const catalog = await client.listTools();
+      const names = catalog.tools.map((tool) => tool.name);
+      expect(names).toContain(FIXTURE_TOOL_ECHO);
+      expect(names).toContain('sluice_fetch_page');
+      expect(names).toContain('sluice_search_spill');
+
+      const echo = (await client.callTool({
+        name: FIXTURE_TOOL_ECHO,
+        arguments: { text: FIXTURE_ECHO_TEXT },
+      })) as { content: { type: string; text?: string }[] };
+      expect(echo.content.find((item) => item.type === 'text')?.text).toBe(FIXTURE_ECHO_TEXT);
+
+      const noisy = (await client.callTool({ name: FIXTURE_TOOL_NOISY, arguments: {} })) as {
+        content: { type: string; text?: string }[];
+        structuredContent?: { sluice?: { spill_id?: unknown } };
+      };
+      const notice = noisy.content.find((item) => item.type === 'text')?.text ?? '';
+      // The oversized synthetic response was shaped to a short notice with spill metadata.
+      expect(notice).toContain('[sluice]');
+      expect(notice.length).toBeLessThan(2_000);
+      expect(typeof noisy.structuredContent?.sluice?.spill_id).toBe('string');
+      expect(existsSync(dbPath)).toBe(true);
+    } finally {
+      await client.close().catch(() => undefined);
+    }
+  }
+
+  it('an applied generic .mcp.json entry runs end to end', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'init-exec-'));
+    tempRoots.push(root);
+    const config = `{
+  "mcpServers": {
+    "fixture": { "command": "node", "args": [${JSON.stringify(FIXTURE_SERVER)}] }
+  }
+}`;
+    writeFileSync(join(root, '.mcp.json'), config, 'utf8');
+    const backupDir = join(root, 'backups');
+    const applied = await runInit(
+      ['--client', 'generic', '--config', '.mcp.json', '--server', 'fixture', '--apply', '--backup-dir', backupDir],
+      root,
+    );
+    expect(applied.code).toBe(0);
+
+    const parsed = parseJsonc(readFileSync(join(root, '.mcp.json'), 'utf8')) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    const tokens = [parsed.mcpServers.fixture!.command, ...parsed.mcpServers.fixture!.args];
+    expect(tokens.indexOf('wrap')).toBeGreaterThan(0);
+    await proveChain(devCliCommand(tokens, join(root, 'exec.db')), join(root, 'exec.db'));
+  });
+
+  it('an applied OpenCode V2 entry runs end to end', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'init-exec-'));
+    tempRoots.push(root);
+    const config = `{
+  "mcp": {
+    "servers": {
+      "fixture": { "type": "local", "command": ["node", ${JSON.stringify(FIXTURE_SERVER)}] }
+    }
+  }
+}`;
+    writeFileSync(join(root, 'opencode.jsonc'), config, 'utf8');
+    const backupDir = join(root, 'backups');
+    const applied = await runInit(
+      ['--config', 'opencode.jsonc', '--server', 'fixture', '--apply', '--backup-dir', backupDir],
+      root,
+    );
+    expect(applied.code).toBe(0);
+
+    const parsed = parseJsonc(readFileSync(join(root, 'opencode.jsonc'), 'utf8')) as {
+      mcp: { servers: Record<string, { command: string[] }> };
+    };
+    const tokens = parsed.mcp.servers.fixture!.command;
+    expect(tokens.indexOf('wrap')).toBeGreaterThan(0);
+    await proveChain(devCliCommand(tokens, join(root, 'exec.db')), join(root, 'exec.db'));
   });
 });
 

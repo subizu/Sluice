@@ -100,22 +100,24 @@ select the server) and send that text back.
 
 ### Option C — OpenCode
 
-1. Open the file `C:\Repos\Sluice\opencode.json` (or your global OpenCode config) and paste:
+1. Open the file `C:\Repos\Sluice\opencode.json` (or your global OpenCode config) and paste — note the current V2 shape uses `mcp.servers` with a `command` array:
 
    ```json
    {
      "mcp": {
-       "everything": {
-         "type": "local",
-         "command": [
-           "node",
-           "C:/Repos/Sluice/dist/src/adapters/cli.js",
-           "wrap",
-           "--",
-           "npx.cmd",
-           "-y",
-           "@modelcontextprotocol/server-everything"
-         ]
+       "servers": {
+         "everything": {
+           "type": "local",
+           "command": [
+             "node",
+             "C:/Repos/Sluice/dist/src/adapters/cli.js",
+             "wrap",
+             "--",
+             "npx.cmd",
+             "-y",
+             "@modelcontextprotocol/server-everything"
+           ]
+         }
        }
      }
    }

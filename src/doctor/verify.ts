@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { SpillStore } from '../core/spillStore.js';
+import { SpillStore, DEFAULT_CHUNK_CHARS, DEFAULT_PAGE_CHARS } from '../core/spillStore.js';
 import {
   buildExpectedRedactedPayload,
   FIXTURE_CANARIES,
@@ -148,30 +148,47 @@ export async function runVerification(
     pairs.push({ client: proxied, transport: proxiedTransport });
     await withTimeout(proxied.connect(proxiedTransport), handshakeTimeoutMs, 'connect-proxied');
 
-    // 3. Catalogs differ only by Sluice's two tools; overhead measured separately.
+    // 3. Complete catalog comparison: every shared tool's full descriptor (name,
+    //    description, input schema) is identical through the proxy, the only additions
+    //    are exactly Sluice's two tools, and nothing is missing. Overhead is measured
+    //    on the injected descriptors alone.
     const [directTools, proxiedTools] = await Promise.all([
       withTimeout(direct.listTools(), callTimeoutMs, 'catalog-direct'),
       withTimeout(proxied.listTools(), callTimeoutMs, 'catalog-proxied'),
     ]);
-    const directNames = new Set(directTools.tools.map((tool) => tool.name));
-    const proxiedNames = proxiedTools.tools.map((tool) => tool.name);
-    const extra = proxiedNames.filter((name) => !directNames.has(name)).sort();
-    const missing = [...directNames].filter((name) => !proxiedNames.includes(name));
+    const describeTool = (tool: { name: string; description?: string | undefined; inputSchema?: unknown }): string =>
+      JSON.stringify({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema });
+    const descriptorOf = (tool: { name: string; description?: string | undefined; inputSchema?: unknown }): object => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+    });
+    const directCatalog = new Map(directTools.tools.map((tool) => [tool.name, describeTool(tool)] as const));
+    const proxiedCatalog = new Map(proxiedTools.tools.map((tool) => [tool.name, describeTool(tool)] as const));
+    const extra = proxiedTools.tools.map((tool) => tool.name).filter((name) => !directCatalog.has(name)).sort();
+    const missing = [...directCatalog.keys()].filter((name) => !proxiedCatalog.has(name));
+    const sharedUnchanged = [...directCatalog].every(
+      ([name, descriptor]) => proxiedCatalog.get(name) === descriptor,
+    );
     const catalogDiffOnlySluiceTools =
+      sharedUnchanged &&
       extra.length === SLUICE_TOOLS.length &&
       missing.length === 0 &&
       extra.every((name, index) => name === [...SLUICE_TOOLS].sort()[index]);
     const catalogOverheadBytes = Buffer.byteLength(
-      JSON.stringify(
-        proxiedTools.tools.filter((tool) => !directNames.has(tool.name)).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
-      ),
+      JSON.stringify(proxiedTools.tools.filter((tool) => !directCatalog.has(tool.name)).map(descriptorOf)),
       'utf8',
     );
 
-    // 4. The control echo is exactly unchanged through the proxy.
+    // 4. The control echo is exactly unchanged through the proxy: the COMPLETE result
+    //    (content and every other field, serialized) must match, not just the text.
     const echoDirect = await callTool(direct, FIXTURE_TOOL_ECHO, { text: FIXTURE_ECHO_TEXT }, callTimeoutMs);
     const echoProxied = await callTool(proxied, FIXTURE_TOOL_ECHO, { text: FIXTURE_ECHO_TEXT }, callTimeoutMs);
-    const echoUnchanged = firstText(echoDirect) === FIXTURE_ECHO_TEXT && firstText(echoProxied) === FIXTURE_ECHO_TEXT;
+    const echoUnchanged =
+      firstText(echoDirect) === FIXTURE_ECHO_TEXT &&
+      firstText(echoProxied) === FIXTURE_ECHO_TEXT &&
+      serializedBytes(echoDirect) === serializedBytes(echoProxied) &&
+      JSON.stringify(echoDirect) === JSON.stringify(echoProxied);
     const echoBytes = serializedBytes(echoDirect);
 
     // 5. The noisy payload: exact direct bytes vs the initial proxied delivery.
@@ -214,17 +231,27 @@ export async function runVerification(
     retrievedBytes += serializedBytes(wholeResult);
     const whole = firstText(wholeResult);
 
-    // 8. The unique needle is found with a page-mapped match.
+    // 8. The unique needle is found with a page-mapped match on the page it actually
+    //    occupies in the redacted payload — not merely "some match with some page".
     const searchResult = await callTool(proxied, 'sluice_search_spill', { spill_id: spillId, query: FIXTURE_NEEDLE }, callTimeoutMs);
     retrievedBytes += serializedBytes(searchResult);
     const searchText = firstText(searchResult);
+    // The store reports the FIRST page of the 4,000-char chunk containing the match,
+    // for the default 2,000-char page size; both are deterministic constants, so the
+    // expected page is computed from the payload itself.
+    const needleIndex = expected.indexOf(FIXTURE_NEEDLE);
+    const expectedChunkStart = Math.floor(needleIndex / DEFAULT_CHUNK_CHARS) * DEFAULT_CHUNK_CHARS;
+    const expectedNeedlePage = Math.floor(expectedChunkStart / DEFAULT_PAGE_CHARS) + 1;
     let searchMatched = false;
     try {
-      const parsed = JSON.parse(searchText) as { matches?: { page?: number }[] };
+      const parsed = JSON.parse(searchText) as { matches?: { page?: unknown; snippet?: unknown }[] };
       searchMatched =
         Array.isArray(parsed.matches) &&
         parsed.matches.length > 0 &&
-        parsed.matches.every((match) => typeof match.page === 'number' && match.page >= 1);
+        parsed.matches.every((match) => typeof match.page === 'number' && match.page >= 1) &&
+        parsed.matches.some(
+          (match) => match.page === expectedNeedlePage && typeof match.snippet === 'string' && match.snippet.includes(FIXTURE_NEEDLE),
+        );
     } catch {
       searchMatched = false;
     }
@@ -388,13 +415,10 @@ function serializedBytes(result: ToolResult): number {
 }
 
 function spillIdFrom(result: ToolResult): string | undefined {
+  // Structured metadata only. If the proxy did not attach it, verification fails with
+  // 'missing-spill-metadata' — notice-text parsing is never relied upon.
   const sluice = (result.structuredContent as { sluice?: { spill_id?: unknown } } | undefined)?.sluice;
-  if (typeof sluice?.spill_id === 'string') {
-    return sluice.spill_id;
-  }
-  // Notice parsing is fallback diagnostics only; the structured field is authoritative.
-  const match = /spill (s\d+)/.exec(firstText(result));
-  return match?.[1];
+  return typeof sluice?.spill_id === 'string' ? sluice.spill_id : undefined;
 }
 
 function pageCountFrom(result: ToolResult): number | undefined {

@@ -56,7 +56,7 @@ npm.cmd test
 | `proxy.e2e.test.ts` | The whole chain with the mock tool: injection of the two tools, spill and exact reconstruction, search, thresholds, clean shutdown. |
 | `init.e2e.test.ts` | The real `sluice init` process: preview changes nothing, apply backs up and changes exactly the plan, idempotent second apply, rollback, refusal to roll back over user edits, comment preservation, secret non-disclosure. |
 | `doctor.e2e.test.ts` | The real `sluice doctor --verify --json` against the built CLI: catalog difference, control echo, paging, search, redaction, exact byte accounting, report file creation and overwrite refusal. |
-| `packageSmoke.e2e.test.ts` | The npm tarball itself: packs, installs into an isolated temporary directory, runs `--version` and the full doctor verification from the installed tree. |
+| `packageSmoke.e2e.test.ts` | The npm tarball itself: packs, installs it into isolated temporary directories (once as a plain dependency, once globally with an isolated `--prefix`), and runs `--version` and the full doctor verification through the installed tree and the installed `sluice` bin. The dependency install uses the npm registry; the commands stay deterministic. |
 | `framing.e2e.test.ts` | Hostile conditions with raw bytes: cut messages, garbage, blank lines, a one-megabyte answer, hard-kill of the proxy — no orphaned tool server left behind. Every proxy in this suite runs on a suite-owned temporary database, never the default home store. |
 | `proxy.e2e.test.ts` | The whole chain with the mock tool: injection of the two tools, spill and exact reconstruction, search, thresholds, clean shutdown. |
 | `framing.e2e.test.ts` | Hostile conditions with raw bytes: cut messages, garbage, blank lines, a one-megabyte answer, hard-kill of the proxy — no orphaned tool server left behind. |
@@ -69,9 +69,20 @@ therefore reads a `passed | 3 skipped` count, and that is the expected state.
 
 ## Deterministic versus model-in-the-loop
 
-Everything in the automated suite is **deterministic**: same bytes in, same bytes out, no
-network, no model calls, no paid APIs. This is deliberate — it makes every claim
-reproducible on any machine, including CI.
+The automated suite is **deterministic**: same bytes in, same bytes out, no model calls,
+no paid APIs. This is deliberate — it makes every claim reproducible on any machine,
+including CI.
+
+Two suites are honest exceptions on the network point, and they are the only ones:
+
+- `packageSmoke.e2e.test.ts` installs the packed tarball's *dependencies* from the npm
+  registry (the tarball itself is packed locally). The commands it runs stay
+  deterministic; the install step needs the network.
+- `dogfood.e2e.test.ts` (opt-in, `SLUICE_DOGFOOD=1`) downloads the third-party
+  `everything` server over npx.
+
+Everything else — including the whole `doctor --verify` chain and the synthetic fixture —
+runs with no network access at all.
 
 What the deterministic suite cannot tell you is whether Sluice preserves or improves *task
 outcomes* for a real model doing real work. That is a separate, manual,
