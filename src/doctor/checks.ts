@@ -38,8 +38,19 @@ export interface ConfigSummary {
   /** Aggregate counts only; server names and contents never leave the caller's terminal. */
   readonly files: number;
   readonly servers: number;
+  /** Entries already wrapped by Sluice. */
   readonly wrapped: number;
+  /** Entries eligible but not yet wrapped (what a dry run would change). */
+  readonly unwrapped: number;
+  /** Entries skipped: remote, malformed, or missing a usable local command. */
   readonly skipped: number;
+  /** Files that could not be inspected at all: missing, unreadable, unsupported or unparseable. */
+  readonly problems: number;
+}
+
+/** An all-zero summary, used for files that could not be inspected. */
+function emptySummary(files: number): ConfigSummary {
+  return { files, servers: 0, wrapped: 0, unwrapped: 0, skipped: 0, problems: files };
 }
 
 /** In-memory SQLite/FTS5 capability check; proves the spill store's engine works here. */
@@ -68,26 +79,33 @@ export function inspectConfigFile(
   windows: boolean,
 ): { ok: boolean; summary: ConfigSummary; message?: string } {
   if (!existsSync(path)) {
-    return { ok: false, summary: { files: 0, servers: 0, wrapped: 0, skipped: 0 }, message: 'not found' };
+    return { ok: false, summary: emptySummary(1), message: 'not found' };
   }
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
   } catch {
-    return { ok: false, summary: { files: 0, servers: 0, wrapped: 0, skipped: 0 }, message: 'unreadable' };
+    return { ok: false, summary: emptySummary(1), message: 'unreadable' };
   }
   const plan =
     client === 'generic-mcp'
       ? planGenericMcp(text, undefined, { launcher: 'npx', windows })
       : planOpencode(text, undefined, { launcher: 'npx', windows });
   if (!plan.ok) {
-    return { ok: false, summary: { files: 1, servers: 0, wrapped: 0, skipped: 0 }, message: plan.code };
+    return { ok: false, summary: emptySummary(1), message: plan.code };
   }
-  const wrapped = plan.entries.filter((entry) => entry.action === 'wrap').length;
-  const skipped = plan.entries.filter((entry) => entry.action === 'skip').length;
+  // Truthful counts: "wrapped" means wrapped by Sluice today (skip reason
+  // already-wrapped); "unwrapped" means an apply would change it; "skipped" covers
+  // remote and malformed entries. Previously "wrapped" counted the entries that were
+  // NOT yet wrapped, which reported 0 right after a successful apply.
+  const wrapped = plan.entries.filter((entry) => entry.reason === 'already-wrapped').length;
+  const unwrapped = plan.entries.filter((entry) => entry.action === 'wrap').length;
+  const skipped = plan.entries.filter(
+    (entry) => entry.action === 'skip' && entry.reason !== 'already-wrapped',
+  ).length;
   return {
     ok: true,
-    summary: { files: 1, servers: plan.entries.length, wrapped, skipped },
+    summary: { files: 1, servers: plan.entries.length, wrapped, unwrapped, skipped, problems: 0 },
   };
 }
 
@@ -96,14 +114,21 @@ export function inspectCwdConfigs(windows: boolean): ConfigSummary {
   const found = discoverClientConfigs(cwd(), (path) => existsSync(path));
   let servers = 0;
   let wrapped = 0;
+  let unwrapped = 0;
   let skipped = 0;
+  let problems = 0;
   for (const item of found) {
-    const summary = inspectConfigFile(item.path, item.client, windows).summary;
+    const inspection = inspectConfigFile(item.path, item.client, windows);
+    // Discovery failures are preserved: a file that cannot be inspected is counted as a
+    // problem, never silently dropped from the summary.
+    const summary = inspection.ok ? inspection.summary : { ...inspection.summary, problems: 1 };
     servers += summary.servers;
     wrapped += summary.wrapped;
+    unwrapped += summary.unwrapped;
     skipped += summary.skipped;
+    problems += summary.problems;
   }
-  return { files: found.length, servers, wrapped, skipped };
+  return { files: found.length, servers, wrapped, unwrapped, skipped, problems };
 }
 
 /** Resolves the client kind for a doctor --config argument, inferring from the name. */

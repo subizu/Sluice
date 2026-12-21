@@ -29,9 +29,12 @@ interface RunResult {
   readonly stderr: string;
 }
 
-function runCli(args: readonly string[]): Promise<RunResult> {
+function runCli(args: readonly string[], cwd?: string): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CLI, ...args], {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => {
@@ -65,6 +68,44 @@ describe('sluice doctor (default, non-invasive)', () => {
     expect(result.stdout).toContain('FTS5');
     // No report file is ever created without --report.
     expect(existsSync(join(root, 'sluice-doctor.json'))).toBe(false);
+  });
+
+  it('counts entries truthfully for an explicitly named configuration', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'doctor-e2e-'));
+    tempRoots.push(root);
+    writeFileSync(
+      join(root, '.mcp.json'),
+      JSON.stringify(
+        {
+          mcpServers: {
+            wrapped: { command: 'npx.cmd', args: ['-y', '@subizu/sluice', 'wrap', '--', 'node', 's.js'] },
+            plain: { command: 'node', args: ['s.js'] },
+            remote: { url: 'https://example.test/mcp' },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const result = await runCli(['doctor', '--config', '.mcp.json', '--client', 'generic'], root);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('3 server entries, 1 already wrapped, 1 would be wrapped, 1 skipped');
+  });
+
+  it('fails honestly when a discovered configuration is malformed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'doctor-e2e-'));
+    tempRoots.push(root);
+    writeFileSync(join(root, '.mcp.json'), '{ "mcpServers": ', 'utf8');
+
+    const result = await runCli(['doctor'], root);
+    // A discovery failure is a static failure: non-zero exit, problem preserved.
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain('1 file problem');
+    const json = JSON.parse((await runCli(['doctor', '--json'], root)).stdout) as {
+      checks: { code: string; status: string }[];
+    };
+    expect(json.checks).toContainEqual({ code: 'config:problem', status: 'fail' });
   });
 });
 
@@ -141,4 +182,22 @@ describe('sluice doctor --verify', () => {
     expect(result.stderr).toContain('already exists');
     expect(readFileSync(reportPath, 'utf8')).toBe('keep me');
   }, 180_000);
+
+  it('exits non-zero when the verification passes but a static check failed', { timeout: 180_000 }, async () => {
+    // A malformed discovered configuration is a static failure. The synthetic
+    // verification itself passes, but a pass must never mask the static failure.
+    const root = mkdtempSync(join(tmpdir(), 'doctor-e2e-'));
+    tempRoots.push(root);
+    writeFileSync(join(root, '.mcp.json'), '{ "mcpServers": ', 'utf8');
+
+    const result = await runCli(['doctor', '--verify', '--json'], root);
+    expect(result.code).toBe(1);
+    const report = JSON.parse(result.stdout) as {
+      verification: { ok: boolean };
+      checks: { code: string; status: string }[];
+    };
+    expect(report.verification.ok).toBe(true);
+    expect(report.checks).toContainEqual({ code: 'config:problem', status: 'fail' });
+    expect(report.checks).toContainEqual({ code: 'verify', status: 'pass' });
+  });
 });

@@ -21,7 +21,16 @@ export interface DoctorReport {
   readonly versions: { readonly node: string; readonly sluice: string };
   readonly platform: { readonly os: string; readonly arch: string };
   readonly checks: readonly { readonly code: string; readonly status: 'pass' | 'fail' | 'info' }[];
-  readonly config: { readonly files: number; readonly servers: number; readonly wrapped: number; readonly skipped: number } | null;
+  readonly config:
+    | {
+        readonly files: number;
+        readonly servers: number;
+        readonly wrapped: number;
+        readonly unwrapped: number;
+        readonly skipped: number;
+        readonly problems: number;
+      }
+    | null;
   readonly fixture: { readonly id: string } | null;
   readonly verification:
     | {
@@ -46,7 +55,14 @@ export interface DoctorReport {
 export interface ReportInput {
   readonly sluiceVersion: string;
   readonly checks: readonly { code: string; status: 'pass' | 'fail' | 'info' }[];
-  readonly config: { files: number; servers: number; wrapped: number; skipped: number } | null;
+  readonly config: {
+    files: number;
+    servers: number;
+    wrapped: number;
+    unwrapped: number;
+    skipped: number;
+    problems: number;
+  } | null;
   readonly fixtureId: string | null;
   readonly verification: {
     readonly ok: boolean;
@@ -110,7 +126,9 @@ export function buildDoctorReport(input: ReportInput): DoctorReport {
             files: safeCount(input.config.files),
             servers: safeCount(input.config.servers),
             wrapped: safeCount(input.config.wrapped),
+            unwrapped: safeCount(input.config.unwrapped),
             skipped: safeCount(input.config.skipped),
+            problems: safeCount(input.config.problems),
           },
     fixture: input.fixtureId === null ? null : { id: safeToken(input.fixtureId) },
     verification,

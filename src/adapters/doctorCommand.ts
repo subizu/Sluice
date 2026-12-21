@@ -115,7 +115,7 @@ export async function runDoctorCommand(argv: readonly string[]): Promise<number>
       const shown = displayPath(options.configPath);
       process.stdout.write(
         inspection.ok
-          ? `Configuration ${shown}: ${inspection.summary.servers} server entries, ${inspection.summary.wrapped} wrapped by Sluice.\n`
+          ? `Configuration ${shown}: ${inspection.summary.servers} server entries, ${inspection.summary.wrapped} already wrapped, ${inspection.summary.unwrapped} would be wrapped, ${inspection.summary.skipped} skipped.\n`
           : `Configuration ${shown} could not be inspected (${inspection.message}).\n`,
       );
     }
@@ -123,10 +123,17 @@ export async function runDoctorCommand(argv: readonly string[]): Promise<number>
     const summary = inspectCwdConfigs(windows);
     if (summary.files > 0) {
       checks.push({ code: 'config:discovered', status: 'info' });
+      if (summary.problems > 0) {
+        // Discovery failures are preserved as static failures, never dropped.
+        checks.push({ code: 'config:problem', status: 'fail' });
+      }
       configSummary = summary;
       if (!options.json) {
         process.stdout.write(
-          `Found ${summary.files} configuration file(s) here: ${summary.servers} server entries, ${summary.wrapped} wrapped.\n`,
+          `Found ${summary.files} configuration file(s) here: ${summary.servers} server entries, ` +
+            `${summary.wrapped} already wrapped, ${summary.unwrapped} would be wrapped, ${summary.skipped} skipped` +
+            (summary.problems > 0 ? `, ${summary.problems} file problem(s)` : '') +
+            '.\n',
         );
       }
     }
@@ -154,7 +161,32 @@ export async function runDoctorCommand(argv: readonly string[]): Promise<number>
   }
 
   const { cliPath, fixturePath } = resolveRuntimePaths();
-  const outcome = await runVerification(cliPath, fixturePath);
+
+  // While verification runs, SIGINT/SIGTERM trigger the same centralized, idempotent
+  // cleanup as success or failure would: clients closed (child trees terminated), then
+  // the temporary database directory removed. Exit codes follow the usual convention.
+  let wired: (() => Promise<void>) | undefined;
+  const onSignal = (signal: NodeJS.Signals): void => {
+    const exitCode = signal === 'SIGINT' ? 130 : 143;
+    void (wired?.() ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => {
+        process.exit(exitCode);
+      });
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  let outcome;
+  try {
+    outcome = await runVerification(cliPath, fixturePath, {
+      onCleanup: (cleanup) => {
+        wired = cleanup;
+      },
+    });
+  } finally {
+    process.removeListener('SIGINT', onSignal);
+    process.removeListener('SIGTERM', onSignal);
+  }
   checks.push({ code: 'verify', status: outcome.ok ? 'pass' : 'fail' });
 
   const report = buildDoctorReport({
@@ -199,7 +231,11 @@ export async function runDoctorCommand(argv: readonly string[]): Promise<number>
       return 1;
     }
   }
-  return outcome.ok ? 0 : 1;
+  // Truthful final status: the command exits 0 only when BOTH the synthetic verification
+  // passed AND no static check failed. A passing verification never masks a configuration
+  // problem found beforehand.
+  const staticFailure = checks.some((check) => check.status === 'fail');
+  return outcome.ok && !staticFailure ? 0 : 1;
 }
 
 function emit(json: boolean, input: ReportInput, reportPath: string | undefined): void {

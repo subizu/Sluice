@@ -24,12 +24,20 @@ import {
  * redaction in everything delivered or stored, and exact byte accounting against the
  * proxy's own metrics.
  *
+ * Cleanup is centralized and idempotent: whatever happens — success, failure, timeout —
+ * every client is closed (which escalates EOF, then SIGTERM, then SIGKILL on the child
+ * tree, bounded by a timeout so a hung child cannot hang the doctor), and the temporary
+ * database directory is removed with bounded retries. Callers receive the cleanup
+ * routine through `onCleanup` so they can wire process signals to it.
+ *
  * Never relays child stdout into the caller's stdout; the SDK clients consume it. Every
  * failure is reported as a stable code, never a raw error or child log.
  */
 
 const HANDSHAKE_TIMEOUT_MS = 30_000;
 const CALL_TIMEOUT_MS = 20_000;
+/** Client/transport close internally escalates SIGTERM then SIGKILL over ~4 s; bound the whole wait. */
+const CLOSE_TIMEOUT_MS = 15_000;
 
 export interface VerificationNumbers {
   readonly directBytes: number;
@@ -56,6 +64,14 @@ export interface VerifyOutcome {
   readonly failureCode?: string;
 }
 
+/** Test-facing overrides: short timeouts induce the failure/timeout cleanup paths. */
+export interface VerifyOptions {
+  readonly handshakeTimeoutMs?: number | undefined;
+  readonly callTimeoutMs?: number | undefined;
+  /** Receives the idempotent cleanup routine as soon as it exists, for signal wiring. */
+  readonly onCleanup?: ((cleanup: () => Promise<void>) => void) | undefined;
+}
+
 interface ToolResult {
   readonly content: readonly { readonly type: string; readonly text?: string }[];
   readonly structuredContent?: unknown;
@@ -63,37 +79,79 @@ interface ToolResult {
 
 const SLUICE_TOOLS = ['sluice_fetch_page', 'sluice_search_spill'] as const;
 
-export async function runVerification(cliPath: string, fixturePath: string): Promise<VerifyOutcome> {
+export async function runVerification(
+  cliPath: string,
+  fixturePath: string,
+  options: VerifyOptions = {},
+): Promise<VerifyOutcome> {
+  const handshakeTimeoutMs = options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+  const callTimeoutMs = options.callTimeoutMs ?? CALL_TIMEOUT_MS;
+
   const workDir = mkdtempSync(join(tmpdir(), 'sluice-doctor-'));
   const dbPath = join(workDir, 'verify.db');
-  let direct: Client | undefined;
-  let proxied: Client | undefined;
+  const pairs: { client: Client; transport: StdioClientTransport }[] = [];
+
+  // Idempotent, bounded cleanup: close every client (escalating the child tree), then
+  // remove the temporary database directory with bounded retries.
+  let closed = false;
+  const closeAll = async (): Promise<void> => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    for (const pair of pairs) {
+      try {
+        await withTimeout(pair.client.close(), CLOSE_TIMEOUT_MS, 'cleanup-close');
+      } catch {
+        try {
+          await withTimeout(pair.transport.close(), CLOSE_TIMEOUT_MS, 'cleanup-transport');
+        } catch {
+          // Bounded and silent: cleanup failures never leak raw child errors.
+        }
+      }
+    }
+  };
+  let removed = false;
+  const removeTemp = (): void => {
+    if (removed) {
+      return;
+    }
+    removed = true;
+    removeTempDir(workDir);
+  };
+  const cleanup = async (): Promise<void> => {
+    await closeAll();
+    removeTemp();
+  };
+  options.onCleanup?.(cleanup);
 
   try {
     // 1-2. Two real subprocess chains: direct, and through the built CLI. Child stderr is
     // piped and discarded so fixture diagnostics never reach the doctor's own streams.
-    direct = new Client({ name: 'sluice-doctor', version: '0' });
+    const direct = new Client({ name: 'sluice-doctor', version: '0' });
     const directTransport = new StdioClientTransport({
       command: process.execPath,
       args: [fixturePath],
       stderr: 'pipe',
     });
     consumeStderr(directTransport);
-    await withTimeout(direct.connect(directTransport), HANDSHAKE_TIMEOUT_MS, 'connect-direct');
+    pairs.push({ client: direct, transport: directTransport });
+    await withTimeout(direct.connect(directTransport), handshakeTimeoutMs, 'connect-direct');
 
-    proxied = new Client({ name: 'sluice-doctor', version: '0' });
+    const proxied = new Client({ name: 'sluice-doctor', version: '0' });
     const proxiedTransport = new StdioClientTransport({
       command: process.execPath,
       args: [cliPath, 'wrap', '--db', dbPath, '--', process.execPath, fixturePath],
       stderr: 'pipe',
     });
     consumeStderr(proxiedTransport);
-    await withTimeout(proxied.connect(proxiedTransport), HANDSHAKE_TIMEOUT_MS, 'connect-proxied');
+    pairs.push({ client: proxied, transport: proxiedTransport });
+    await withTimeout(proxied.connect(proxiedTransport), handshakeTimeoutMs, 'connect-proxied');
 
     // 3. Catalogs differ only by Sluice's two tools; overhead measured separately.
     const [directTools, proxiedTools] = await Promise.all([
-      withTimeout(direct.listTools(), CALL_TIMEOUT_MS, 'catalog-direct'),
-      withTimeout(proxied.listTools(), CALL_TIMEOUT_MS, 'catalog-proxied'),
+      withTimeout(direct.listTools(), callTimeoutMs, 'catalog-direct'),
+      withTimeout(proxied.listTools(), callTimeoutMs, 'catalog-proxied'),
     ]);
     const directNames = new Set(directTools.tools.map((tool) => tool.name));
     const proxiedNames = proxiedTools.tools.map((tool) => tool.name);
@@ -111,18 +169,18 @@ export async function runVerification(cliPath: string, fixturePath: string): Pro
     );
 
     // 4. The control echo is exactly unchanged through the proxy.
-    const echoDirect = await callTool(direct, FIXTURE_TOOL_ECHO, { text: FIXTURE_ECHO_TEXT });
-    const echoProxied = await callTool(proxied, FIXTURE_TOOL_ECHO, { text: FIXTURE_ECHO_TEXT });
+    const echoDirect = await callTool(direct, FIXTURE_TOOL_ECHO, { text: FIXTURE_ECHO_TEXT }, callTimeoutMs);
+    const echoProxied = await callTool(proxied, FIXTURE_TOOL_ECHO, { text: FIXTURE_ECHO_TEXT }, callTimeoutMs);
     const echoUnchanged = firstText(echoDirect) === FIXTURE_ECHO_TEXT && firstText(echoProxied) === FIXTURE_ECHO_TEXT;
     const echoBytes = serializedBytes(echoDirect);
 
     // 5. The noisy payload: exact direct bytes vs the initial proxied delivery.
-    const noisyDirect = await callTool(direct, FIXTURE_TOOL_NOISY, {});
+    const noisyDirect = await callTool(direct, FIXTURE_TOOL_NOISY, {}, callTimeoutMs);
     const directBytes = serializedBytes(noisyDirect);
     if (directBytes < 50_000) {
       return { ok: false, failureCode: 'fixture-too-small' };
     }
-    const noisyProxied = await callTool(proxied, FIXTURE_TOOL_NOISY, {});
+    const noisyProxied = await callTool(proxied, FIXTURE_TOOL_NOISY, {}, callTimeoutMs);
     const initialProxiedBytes = serializedBytes(noisyProxied);
     const notice = firstText(noisyProxied);
     const spillId = spillIdFrom(noisyProxied);
@@ -140,26 +198,24 @@ export async function runVerification(cliPath: string, fixturePath: string): Pro
     let pagesFetched = 0;
     let retrievedBytes = 0;
     for (let page = 1; page <= pageCount; page += 1) {
-      const pageResult = await callTool(proxied, 'sluice_fetch_page', { spill_id: spillId, page });
+      const pageResult = await callTool(proxied, 'sluice_fetch_page', { spill_id: spillId, page }, callTimeoutMs);
       retrievedBytes += serializedBytes(pageResult);
       pagesFetched += 1;
       reconstructed += stripPageMarker(firstText(pageResult), page, pageCount, spillId);
     }
 
     // 7. One large page returns the whole expected payload with no marker.
-    const wholeResult = await callTool(proxied, 'sluice_fetch_page', {
-      spill_id: spillId,
-      page: 1,
-      page_size: 100_000,
-    });
+    const wholeResult = await callTool(
+      proxied,
+      'sluice_fetch_page',
+      { spill_id: spillId, page: 1, page_size: 100_000 },
+      callTimeoutMs,
+    );
     retrievedBytes += serializedBytes(wholeResult);
     const whole = firstText(wholeResult);
 
     // 8. The unique needle is found with a page-mapped match.
-    const searchResult = await callTool(proxied, 'sluice_search_spill', {
-      spill_id: spillId,
-      query: FIXTURE_NEEDLE,
-    });
+    const searchResult = await callTool(proxied, 'sluice_search_spill', { spill_id: spillId, query: FIXTURE_NEEDLE }, callTimeoutMs);
     retrievedBytes += serializedBytes(searchResult);
     const searchText = firstText(searchResult);
     let searchMatched = false;
@@ -188,11 +244,8 @@ export async function runVerification(cliPath: string, fixturePath: string): Pro
 
     const pagingComplete = reconstructed === expected && whole === expected;
 
-    // 10. Close both clients and let processes exit before touching SQLite files.
-    await direct.close();
-    await proxied.close();
-    direct = undefined;
-    proxied = undefined;
+    // 10. Close both clients and let the child trees exit before touching SQLite files.
+    await closeAll();
 
     // Fresh database metrics must reconcile exactly, including the echo response.
     const store = new SpillStore({ dbPath });
@@ -233,13 +286,7 @@ export async function runVerification(cliPath: string, fixturePath: string): Pro
   } catch (error) {
     return { ok: false, failureCode: failureCodeFrom(error) };
   } finally {
-    if (direct !== undefined) {
-      await direct.close().catch(() => undefined);
-    }
-    if (proxied !== undefined) {
-      await proxied.close().catch(() => undefined);
-    }
-    rmSync(workDir, { recursive: true, force: true });
+    await cleanup();
   }
 }
 
@@ -264,12 +311,33 @@ export function resolveRuntimePaths(): { cliPath: string; fixturePath: string } 
 
 // ------------------------------------------------------------------ internals
 
-async function callTool(client: Client, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+async function callTool(
+  client: Client,
+  name: string,
+  args: Record<string, unknown>,
+  callTimeoutMs: number,
+): Promise<ToolResult> {
   return withTimeout(
     client.callTool({ name, ...(Object.keys(args).length > 0 ? { arguments: args } : {}) }),
-    CALL_TIMEOUT_MS,
+    callTimeoutMs,
     `call-${name}`,
   ) as Promise<ToolResult>;
+}
+
+/**
+ * Bounded removal of the temporary database directory. Windows can transiently report
+ * EBUSY/EPERM while child processes are exiting, so retries are bounded and failures are
+ * swallowed — cleanup never leaks raw filesystem errors to the caller's streams.
+ */
+function removeTempDir(dir: string): void {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      return;
+    } catch {
+      // Retry; after the last attempt, give up silently.
+    }
+  }
 }
 
 /**
