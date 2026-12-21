@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -17,6 +20,10 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 const CLI = fileURLToPath(new URL('../dist/src/adapters/cli.js', import.meta.url));
 const RAW = fileURLToPath(new URL('../dist/test/rawEchoServer.js', import.meta.url));
+
+/** Suite-owned temporary spill database: this suite must never touch the default home store. */
+const dbDir = mkdtempSync(join(tmpdir(), 'sluice-framing-'));
+const dbPath = join(dbDir, 'framing.db');
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -42,7 +49,7 @@ interface RawProxy {
 }
 
 function spawnRawProxy(): RawProxy {
-  const child = spawn(process.execPath, [CLI, 'wrap', '--', process.execPath, RAW], {
+  const child = spawn(process.execPath, [CLI, 'wrap', '--db', dbPath, '--', process.execPath, RAW], {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stdout = '';
@@ -105,6 +112,7 @@ afterAll(() => {
   for (const proxy of openedProxies) {
     proxy.killProxy('SIGKILL');
   }
+  rmSync(dbDir, { recursive: true, force: true });
 });
 
 function makeProxy(): RawProxy {

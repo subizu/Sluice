@@ -50,14 +50,47 @@ npm.cmd test
 | `mcpProxy.test.ts` | The courier lane relays bytes untouched — split messages, odd line endings, junk lines — and keeps message order. |
 | `httpApi.test.ts` | The local status page reports health and numbers, and refuses nonsense requests. |
 | `cli.test.ts` | Command arguments are parsed exactly; wrong ones produce helpful errors. |
+| `clientConfigs.test.ts` | Client-configuration planning: generic and OpenCode V2 transformations, Windows and POSIX launchers, already-wrapped detection, unsupported shapes reported instead of guessed, comments and unrelated settings preserved, secrets absent from display summaries. |
+| `configTransactions.test.ts` | Backup/apply/rollback: hashes and drift checks, restore-on-failure, refusal to overwrite user edits, crash recovery from the manifest, backup-id validation. |
+| `doctor.test.ts` | The synthetic fixture (determinism, size bounds, canaries and needle), the in-memory FTS5 check, and the allowlisted report: only permitted fields exist, and hostile extra input cannot smuggle into the report. |
+| `proxy.e2e.test.ts` | The whole chain with the mock tool: injection of the two tools, spill and exact reconstruction, search, thresholds, clean shutdown. |
+| `init.e2e.test.ts` | The real `sluice init` process: preview changes nothing, apply backs up and changes exactly the plan, idempotent second apply, rollback, refusal to roll back over user edits, comment preservation, secret non-disclosure. |
+| `doctor.e2e.test.ts` | The real `sluice doctor --verify --json` against the built CLI: catalog difference, control echo, paging, search, redaction, exact byte accounting, report file creation and overwrite refusal. |
+| `packageSmoke.e2e.test.ts` | The npm tarball itself: packs, installs it into isolated temporary directories (once as a plain dependency, once globally with an isolated `--prefix`), and runs `--version` and the full doctor verification through the installed tree and the installed `sluice` bin. The dependency install uses the npm registry; the commands stay deterministic. |
+| `framing.e2e.test.ts` | Hostile conditions with raw bytes: cut messages, garbage, blank lines, a one-megabyte answer, hard-kill of the proxy — no orphaned tool server left behind. Every proxy in this suite runs on a suite-owned temporary database, never the default home store. |
 | `proxy.e2e.test.ts` | The whole chain with the mock tool: injection of the two tools, spill and exact reconstruction, search, thresholds, clean shutdown. |
 | `framing.e2e.test.ts` | Hostile conditions with raw bytes: cut messages, garbage, blank lines, a one-megabyte answer, hard-kill of the proxy — no orphaned tool server left behind. |
 | `dogfood.e2e.test.ts` | Same, but against the official third-party `everything` server over npx. Opt-in only (`SLUICE_DOGFOOD=1`) because it downloads from the internet. |
 
 Three tests are *intentionally skipped* on this Windows machine: two check signal handling
 (SIGINT/SIGTERM) that only exists as real events on Linux/macOS — the cloud CI runs them —
-and the dogfood one, gated as described above. The final line of a run therefore reads
-`152 passed | 3 skipped`, and that is the expected healthy state.
+and the dogfood one, gated as described above. The final line of a healthy full run
+therefore reads a `passed | 3 skipped` count, and that is the expected state.
+
+## Deterministic versus model-in-the-loop
+
+The automated suite is **deterministic**: same bytes in, same bytes out, no model calls,
+no paid APIs. This is deliberate — it makes every claim reproducible on any machine,
+including CI.
+
+Two suites are honest exceptions on the network point, and they are the only ones:
+
+- `packageSmoke.e2e.test.ts` installs the packed tarball's *dependencies* from the npm
+  registry (the tarball itself is packed locally). The commands it runs stay
+  deterministic; the install step needs the network.
+- `dogfood.e2e.test.ts` (opt-in, `SLUICE_DOGFOOD=1`) downloads the third-party
+  `everything` server over npx.
+
+Everything else — including the whole `doctor --verify` chain and the synthetic fixture —
+runs with no network access at all.
+
+What the deterministic suite cannot tell you is whether Sluice preserves or improves *task
+outcomes* for a real model doing real work. That is a separate, manual,
+**model-in-the-loop** evaluation defined in
+[EFFICACY.md](EFFICACY.md): five small tasks with known expected answers, run through the
+same model in three conditions (direct, Sluice-wrapped, native client handling), with the
+results recorded by hand in the `eval/` template. It is never automated and never part of
+CI, because its purpose is judgment, not regression.
 
 ## Seeing it with your own eyes (no tests)
 

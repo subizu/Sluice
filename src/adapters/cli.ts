@@ -6,7 +6,7 @@
  * MCP client and an MCP server. Later days add interception of tool responses here.
  */
 import process from 'node:process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,9 +15,11 @@ import type { ServerType } from '@hono/node-server';
 import spawn from 'cross-spawn';
 import pkg from '../../package.json' with { type: 'json' };
 import { createHttpApi } from './httpApi.js';
+import { loadConfig, UsageError } from './configLoader.js';
+import { runDoctorCommand } from './doctorCommand.js';
+import { runInitCommand } from './initCommand.js';
 import { createProxy } from './mcpProxy.js';
 import type { BidirectionalHook } from './mcpProxy.js';
-import { parseSluiceConfig, SluiceConfigError } from '../core/config.js';
 import type { SluiceConfig } from '../core/config.js';
 import { Pipeline } from '../core/pipeline.js';
 import { DEFAULT_MAX_RESPONSE_BYTES } from '../core/pipeline.js';
@@ -34,12 +36,20 @@ const FLUSH_TIMEOUT_MS = 2_000;
 
 const USAGE = `Usage:
   sluice wrap [--env KEY=VALUE]... [--config PATH] [--db PATH] [--max-bytes N] [--http-port N] -- <command> [args...]
+  sluice init [--config PATH] [--client generic|opencode] [--server NAME]...
+              [--launcher npx|global] [--apply] [--backup-dir PATH]
+  sluice init --rollback BACKUP_ID
+  sluice doctor [--verify] [--json] [--report PATH]
   sluice stats [--db PATH] [--json]
   sluice inspect <spill-id> [--db PATH] [--page N] [--size N]
   sluice --help | --version
 
 Commands:
   wrap     Run an MCP server behind the Sluice proxy, relaying stdio in both directions.
+  init     Wrap a server entry inside one client configuration file (dry run by default,
+           backup-protected with --apply, restorable with --rollback).
+  doctor   Diagnose the local setup; --verify proves shaping, retrieval, search and
+           redaction using only the packaged synthetic fixture.
   stats    Show spill-store and redaction counters. Reads the same database as the proxy.
   inspect  Show one stored spill and a page of its text (already masked).
 
@@ -54,7 +64,7 @@ Options:
   -V, --version     Show the Sluice version.
 `;
 
-export class UsageError extends Error {}
+export { loadConfig, UsageError };
 
 export interface UpstreamCommand {
   readonly command: string;
@@ -145,34 +155,6 @@ export function parseWrapArgs(argv: readonly string[]): WrapConfig {
     ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
     ...(httpPort !== undefined ? { httpPort } : {}),
   };
-}
-
-/**
- * Reads and validates the `--config` file, if any. A missing file or a config mistake is a
- * hard error: the proxy must not silently run with different rules than the user wrote.
- *
- * @throws {UsageError} When the config file cannot be read or is invalid.
- */
-export function loadConfig(configPath: string | undefined): SluiceConfig {
-  if (configPath === undefined) {
-    return { redactionEnabled: true, redactionTools: {}, projection: {} };
-  }
-  let source: string;
-  try {
-    source = readFileSync(configPath, 'utf8');
-  } catch (error) {
-    throw new UsageError(
-      `Could not read the config file "${configPath}": ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  try {
-    return parseSluiceConfig(source);
-  } catch (error) {
-    if (error instanceof SluiceConfigError) {
-      throw new UsageError(`${configPath}: ${error.message}`);
-    }
-    throw error;
-  }
 }
 
 function log(message: string): void {
@@ -367,12 +349,20 @@ export async function main(argv: readonly string[]): Promise<number> {
     case 'wrap':
     case 'stats':
     case 'inspect':
+    case 'init':
+    case 'doctor':
       break;
     default:
       process.stderr.write(`Unknown command "${command}".\n\n${USAGE}`);
       return 2;
   }
 
+  if (command === 'init') {
+    return runInitCommand(rest);
+  }
+  if (command === 'doctor') {
+    return runDoctorCommand(rest);
+  }
   if (command === 'stats') {
     return runStats(rest);
   }
@@ -574,9 +564,33 @@ function runInspect(argv: readonly string[]): number {
   return 0;
 }
 
+/**
+ * Direct-run detection. On POSIX, a globally installed `bin/sluice` is a symlink: Node
+ * resolves this module to its real target while `process.argv[1]` can retain the symlink
+ * path. Both sides are therefore compared by REAL path, falling back to the lexical
+ * resolved path only when a real path cannot be resolved. Windows compares
+ * case-insensitively (its paths are case-insensitive and the bin shim may spell the
+ * target differently); direct source runs keep working unchanged.
+ */
+export function isSameEntryPath(candidate: string, modulePath: string): boolean {
+  const realCandidate = realPathWithFallback(candidate);
+  const realModule = realPathWithFallback(modulePath);
+  return process.platform === 'win32'
+    ? realCandidate.toLowerCase() === realModule.toLowerCase()
+    : realCandidate === realModule;
+}
+
+function realPathWithFallback(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
 const isDirectRun =
   process.argv[1] !== undefined &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  isSameEntryPath(process.argv[1], fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   main(process.argv.slice(2))

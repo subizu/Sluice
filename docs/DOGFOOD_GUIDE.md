@@ -100,22 +100,24 @@ select the server) and send that text back.
 
 ### Option C — OpenCode
 
-1. Open the file `C:\Repos\Sluice\opencode.json` (or your global OpenCode config) and paste:
+1. Open the file `C:\Repos\Sluice\opencode.json` (or your global OpenCode config) and paste — note the current V2 shape uses `mcp.servers` with a `command` array:
 
    ```json
    {
      "mcp": {
-       "everything": {
-         "type": "local",
-         "command": [
-           "node",
-           "C:/Repos/Sluice/dist/src/adapters/cli.js",
-           "wrap",
-           "--",
-           "npx.cmd",
-           "-y",
-           "@modelcontextprotocol/server-everything"
-         ]
+       "servers": {
+         "everything": {
+           "type": "local",
+           "command": [
+             "node",
+             "C:/Repos/Sluice/dist/src/adapters/cli.js",
+             "wrap",
+             "--",
+             "npx.cmd",
+             "-y",
+             "@modelcontextprotocol/server-everything"
+           ]
+         }
        }
      }
    }
@@ -239,15 +241,60 @@ you choose, and a directory listing is exactly the verbose answer Sluice exists 
 - Then ask your assistant to "list the files in the Documents folder". Large folder listings
   are exactly the verbose answers Sluice exists for. Try a folder with many files.
 
+## The faster demo (no editor needed)
+
+Before touching any editor configuration, you can prove the whole chain with packaged
+synthetic data in under a minute:
+
+```
+sluice doctor --verify
+```
+
+That is the real proxy and a real fixture server as two subprocesses — direct vs wrapped —
+with exact byte accounting. It proves shaping, complete paging, search and redaction
+without any real data. To share what you saw, attach a sanitized report:
+
+```
+sluice doctor --verify --json --report ./sluice-doctor.json
+```
+
+The report (`sluice.doctor/v1`) is allowlisted: no paths, no server names, no
+configuration contents, nothing sensitive — only versions, platform, stable check codes
+and the byte counts. Sharing it is voluntary; nothing is ever uploaded. If the report
+file already exists, the command refuses to overwrite it — move it aside first.
+
+## Wrapping your configuration safely
+
+If your client uses a generic `.mcp.json` or an OpenCode V2 configuration, you do not
+need to edit it by hand:
+
+```
+sluice init --client generic --config ./.mcp.json --server everything        # preview only
+sluice init --client generic --config ./.mcp.json --server everything --apply # wrap with a backup
+sluice init --rollback <backup-id>                                           # undo any time
+```
+
+The first command changes nothing — it prints what would happen and says so. The apply
+prints the backup id and the rollback command. Environment entries in the file are
+preserved in place and never printed. If the file was edited after the apply, rollback
+refuses to run rather than overwrite your edits.
+
 ## What to report back
 
 Any of the following, in your own words — it all helps:
 
 - Did the `[sluice]` note appear in exercise 2? Did fetch and search work?
-- The full output of the `stats` command.
+- The full output of the `stats` command, or a voluntarily shared `doctor --verify`
+  report file.
 - Anything that looked wrong, slow, or confusing — including the exact error text if there was
   one.
 - From Step 4 (if you did it): whether anything sensitive-looking you know is in those files
   showed up masked, and whether anything that *should* have been masked was still visible.
 
 That last point feeds directly into the "entropy threshold" decision in the roadmap.
+
+A reminder on what the numbers mean: byte counts (in `stats`, `doctor`, or the README)
+measure what entered the context window. They are not, by themselves, proof that tasks go
+better with Sluice — that is what the efficacy protocol in
+[EFFICACY.md](EFFICACY.md) is for, and honest feedback about task quality matters more
+than any byte figure.

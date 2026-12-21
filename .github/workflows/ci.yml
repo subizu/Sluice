@@ -25,8 +25,12 @@ jobs:
           cache: npm
       - run: npm ci
       # Builds first (pretest), then runs the whole suite, including the e2e suites
-      # that spawn real client -> proxy -> server process chains.
+      # that spawn real client -> proxy -> server process chains, the init/doctor
+      # command suites, and the packed-tarball installation smoke.
       - run: npm test
+      # The regression gate's direct CLI proof: the built doctor verification with
+      # synthetic data only, emitting the sanitized report JSON.
+      - run: node dist/src/adapters/cli.js doctor --verify --json
 
   docker:
     # Docker is not installed on the dev machine; the image is built and verified here.
@@ -54,6 +58,12 @@ jobs:
             | tee /tmp/sluice-smoke.out
           grep -q 'mock-noisy-server' /tmp/sluice-smoke.out
           grep -q '\[sluice\]' /tmp/sluice-smoke.out
+      - name: Doctor verification inside the container
+        # The packaged synthetic fixture, direct vs proxied, inside the image: proves
+        # shaping, retrieval, search and redaction with no network and no real data.
+        run: |
+          OUTPUT=$(docker run --rm sluice-ci doctor --verify --json)
+          echo "$OUTPUT" | grep -q '"ok":true'
 
   dogfood:
     # Manual only (Actions tab -> Run workflow): downloads the real everything-server
