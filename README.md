@@ -119,7 +119,7 @@ counts are approximate by design (the proxy does not call any tokenizer service)
 
 The proxy has been verified against the official
 [`@modelcontextprotocol/server-everything`](https://www.npmjs.com/package/@modelcontextprotocol/server-everything)
-server, launched the way an end user would: the upstream's own tools listed
+server: the upstream's own tools listed
 unchanged plus the two Sluice tools, and a 30,045-byte `echo` result reached the
 model as a 632-byte notice with the content still retrievable. A step-by-step
 walkthrough for trying Sluice in your own editor — what to click, what to ask the
