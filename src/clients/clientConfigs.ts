@@ -90,7 +90,10 @@ export function planGenericMcp(
   selectedServers: readonly string[] | undefined,
   options: WrapOptions,
 ): ClientPlanResult {
-  const parsed = parseDocument(text);
+  // A UTF-8 BOM must not shift edit offsets: parse and edit the body, restore the BOM
+  // exactly on the way out so the file's byte shape is preserved.
+  const { bom, body } = splitBom(text);
+  const parsed = parseDocument(body);
   if (!parsed.ok) {
     return parsed;
   }
@@ -117,8 +120,8 @@ export function planGenericMcp(
   const names = selectedServers ?? Object.keys(servers);
 
   const entries: ServerPlanEntry[] = [];
-  let updatedText = text;
-  const formatting = detectFormatting(text);
+  let updatedText = body;
+  const formatting = detectFormatting(body);
   let changed = false;
 
   for (const name of names) {
@@ -151,7 +154,7 @@ export function planGenericMcp(
     ok: true,
     client: 'generic-mcp',
     originalText: text,
-    updatedText: changed ? updatedText : text,
+    updatedText: changed ? bom + updatedText : text,
     entries,
   };
 }
@@ -161,7 +164,9 @@ export function planOpencode(
   selectedServers: readonly string[] | undefined,
   options: WrapOptions,
 ): ClientPlanResult {
-  const parsed = parseDocument(text);
+  // Same BOM handling as the generic planner: edit the body, restore the exact BOM.
+  const { bom, body } = splitBom(text);
+  const parsed = parseDocument(body);
   if (!parsed.ok) {
     return parsed;
   }
@@ -194,8 +199,8 @@ export function planOpencode(
   const names = selectedServers ?? Object.keys(servers);
 
   const entries: ServerPlanEntry[] = [];
-  let updatedText = text;
-  const formatting = detectFormatting(text);
+  let updatedText = body;
+  const formatting = detectFormatting(body);
   let changed = false;
 
   for (const name of names) {
@@ -225,7 +230,7 @@ export function planOpencode(
     ok: true,
     client: 'opencode',
     originalText: text,
-    updatedText: changed ? updatedText : text,
+    updatedText: changed ? bom + updatedText : text,
     entries,
   };
 }
@@ -401,7 +406,9 @@ function planOpencodeEntry(entry: unknown): EntryPlan {
 
 function parseDocument(text: string): { ok: true; tree: Node } | ClientPlanFailure {
   const errors: ParseError[] = [];
-  const tree = parseTree(text, errors);
+  // JSONC is parsed leniently by intent: comments everywhere, and trailing commas
+  // because real client configuration files (notably OpenCode's) commonly carry them.
+  const tree = parseTree(text, errors, { allowTrailingComma: true });
   if (tree === undefined || errors.length > 0) {
     const first = errors[0];
     const position = first ? ` at offset ${first.offset}` : '';
@@ -419,6 +426,14 @@ function parseDocument(text: string): { ok: true; tree: Node } | ClientPlanFailu
     };
   }
   return { ok: true, tree };
+}
+
+/**
+ * Splits a leading UTF-8 BOM from the document. The BOM is excluded from parsing (its
+ * presence would shift every edit offset by one) and restored byte-for-byte afterwards.
+ */
+function splitBom(text: string): { bom: string; body: string } {
+  return text.charCodeAt(0) === 0xfeff ? { bom: '\uFEFF', body: text.slice(1) } : { bom: '', body: text };
 }
 
 /** jsonc-parser accepts duplicate keys silently; editing them is ambiguous, so reject. */

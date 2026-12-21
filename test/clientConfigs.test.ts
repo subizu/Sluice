@@ -196,6 +196,24 @@ describe('planGenericMcp', () => {
     expect(summary).not.toContain('FAKE_TOKEN');
   });
 
+  it('parses trailing commas and preserves a missing final newline', () => {
+    // Trailing commas appear in real client configurations; the last line has no '\n'.
+    const text = '{ "mcpServers": { "trailing": { "command": "node", "args": ["server.js",], }, } }';
+    const plan = planGenericMcp(text, ['trailing'], WRAP_OPTIONS_NIX);
+    expect(plan.ok).toBe(true);
+    const updated = (plan as { updatedText: string }).updatedText;
+    // No final newline is invented by the edit.
+    expect(updated.endsWith('\n')).toBe(false);
+    expect(updated.endsWith('}')).toBe(true);
+    const parsed = parseJsonc(updated, undefined, { allowTrailingComma: true }) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    expect(parsed.mcpServers.trailing!.command).toBe('npx');
+    expect(parsed.mcpServers.trailing!.args).toEqual([
+      '-y', '@subizu/sluice', 'wrap', '--', 'node', 'server.js',
+    ]);
+  });
+
   it('never includes upstream argument secrets in display summaries', () => {
     const plan = planGenericMcp(SECRET_ARGS_CONFIG, ['tokenized'], WRAP_OPTIONS_WIN);
     expect(plan.ok).toBe(true);
@@ -263,6 +281,28 @@ describe('planOpencode', () => {
     const updated = (plan as { updatedText: string }).updatedText;
     expect(updated.includes('\r\n')).toBe(true);
     expect(updated.includes('\n')).toBe(true);
+  });
+
+  it('preserves a UTF-8 BOM, comments and CRLF endings through an edit', () => {
+    const crlf = OPENCODE_CONFIG.replaceAll('\n', '\r\n');
+    const withBom = `\uFEFF${crlf}`;
+    const plan = planOpencode(withBom, ['local-one'], WRAP_OPTIONS_WIN);
+    expect(plan.ok).toBe(true);
+    const updated = (plan as { updatedText: string }).updatedText;
+    // The BOM is restored exactly once, at the front.
+    expect(updated.charCodeAt(0)).toBe(0xfeff);
+    expect(updated.includes('\uFEFF', 1)).toBe(false);
+    // Comments and CRLF survive.
+    expect(updated).toContain('// my opencode config, comments must survive');
+    expect(updated.includes('\r\n')).toBe(true);
+    // Editing a BOM file yields exactly the no-BOM edit plus the BOM: offsets aligned.
+    const withoutBom = planOpencode(crlf, ['local-one'], WRAP_OPTIONS_WIN) as { updatedText: string };
+    expect(updated.slice(1)).toBe(withoutBom.updatedText);
+    // The result still parses as JSONC.
+    const parsed = parseJsonc(updated, undefined, { allowTrailingComma: true }) as {
+      mcp: { servers: Record<string, { command: string[] }> };
+    };
+    expect(parsed.mcp.servers['local-one']!.command[0]).toBe('npx.cmd');
   });
 
   it('never includes environment values in display summaries', () => {
