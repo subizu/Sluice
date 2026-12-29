@@ -29,4 +29,4 @@ Thumbs.db
 
 # Local agent instructions and private planning notes (kept on disk, never published)
 AGENTS.md
-LAUNCH.local.md
+*.local.md
